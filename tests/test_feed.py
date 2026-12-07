@@ -98,7 +98,7 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     cancelled.set()
             else:
-                publish([{"eval": "+0.20", "depth": 12, "pv": "2. Nf3"}], "searching")
+                publish([{"eval": "+0.20", "depth": 12, "move": "Nf3", "pv": "2. Nf3"}], "searching")
 
         with patch("chess_live.live_frames", feed), patch("chess_live.analyse", search):
             task = asyncio.create_task(watch(None, None, None, None, viewer))
@@ -110,6 +110,34 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
                 position = next(iter(viewer.games.values()))
                 self.assertEqual(position["last_move_uci"], "e7e5")
                 self.assertEqual(position["analysis_state"], "searching")
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_earlier_positions_keep_their_best_line(self):
+        viewer = Viewer()
+        searched = asyncio.Event()
+
+        async def feed(*_):
+            yield START + "1. e4 *"
+            await searched.wait()
+            yield START + "1. e4 e5 *"
+            yield START + "1. e4 e5 2. Nf3 *"
+            await asyncio.Event().wait()
+
+        async def search(_engine, board, _game_id, _args, publish, _cache):
+            if len(board.move_stack) == 1:
+                publish([{"eval": "+0.30", "depth": 20, "move": "c5", "pv": "1... c5"}], "searching")
+                searched.set()
+
+        with patch("chess_live.live_frames", feed), patch("chess_live.analyse", search):
+            task = asyncio.create_task(watch(None, None, None, None, viewer))
+            try:
+                async with asyncio.timeout(3):
+                    while len(next(iter(viewer.games.values()), {}).get("moves", [])) < 3:
+                        await viewer.changed.wait()
+                position = next(iter(viewer.games.values()))
+                self.assertEqual(position["evals"], [None, ["+0.30", "c5", 20], None])
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

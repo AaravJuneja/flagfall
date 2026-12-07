@@ -22,6 +22,8 @@
       <symbol id="pc-k" viewBox="0 0 40 40"><rect x="9" y="31" width="22" height="4.5" rx="1.5"/><path d="M12.5 31C14.5 26.5 16 22.5 16 19.5H24C24 22.5 25.5 26.5 27.5 31Z"/><rect x="14.5" y="17.5" width="11" height="2.5" rx="1"/><path d="M14 17.5C11 13.5 13.5 9.5 17 11.5L20 13.5L23 11.5C26.5 9.5 29 13.5 26 17.5Z"/><path d="M18.9 3H21.1V6H24V8.2H21.1V12H18.9V8.2H16V6H18.9Z"/></symbol>
       <symbol id="icon-events" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5m-10 4 5 5 5-5"/></symbol>
       <symbol id="icon-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+      <symbol id="icon-prev" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
     </svg>
 
     <div class="app">
@@ -86,7 +88,10 @@
               <p class="side-meta" id="engine-meta"></p>
             </div>
             <ol class="lines" id="lines"></ol>
-            <button class="quiet cloud-action" id="cloud-action" type="button" hidden>Run free analysis</button>
+            <div class="lines-actions">
+              <button class="quiet" id="cloud-action" type="button" hidden>Run free analysis</button>
+              <a class="quiet" id="lichess-link" href="https://lichess.org/analysis" target="_blank" rel="noopener" hidden>Open in Lichess analysis</a>
+            </div>
           </section>
 
           <section id="masters" aria-labelledby="masters-title" hidden>
@@ -96,13 +101,21 @@
             </div>
             <ol class="masters-moves" id="masters-moves"></ol>
           </section>
+        </div>
 
-          <section aria-labelledby="moves-title">
+        <div class="side side-moves">
+          <section class="moves-panel" aria-labelledby="moves-title">
             <div class="side-head">
               <h2 id="moves-title">Moves</h2>
               <p class="side-meta" id="opening"></p>
             </div>
             <ol class="moves" id="moves"></ol>
+            <div class="move-nav" id="move-nav" hidden>
+              <button class="quiet" id="move-prev" type="button" aria-label="Previous move" title="Previous move (←)"><svg class="small-icon" aria-hidden="true"><use href="#icon-prev"/></svg></button>
+              <button class="quiet" id="move-next" type="button" aria-label="Next move" title="Next move (→)"><svg class="small-icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
+              <button class="quiet" id="move-live" type="button" hidden>Latest position</button>
+            </div>
+            <ul class="review-summary" id="review-summary" aria-label="Accuracy" hidden></ul>
           </section>
         </div>
       </main>

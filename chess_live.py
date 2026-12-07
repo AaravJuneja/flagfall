@@ -69,7 +69,9 @@ def snapshot(game):
     game_id = headers.get("GameURL") or "/".join(
         headers[key] for key in ("Event", "Round", "White", "Black")
     )
+    root = board.root().fen()
     return board, {
+        **({"starting_fen": root} if root != chess.STARTING_FEN else {}),
         "id": game_id,
         "event": headers.get("BroadcastName", headers["Event"]),
         "round": headers["Round"],
@@ -84,7 +86,9 @@ def snapshot(game):
         "last_move_uci": last_move_uci,
         "moves": moves,
         "clocks": clocks,
+        "terminal": board.is_game_over(),
         "lines": [],
+        "evals": [],
         "masters": None,
         "analysis_state": "paused",
         "received_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -165,6 +169,26 @@ async def analyse(engine, board, game_id, args, publish, cache=None):
                 publish(completed, "paused")
             else:
                 publish(completed or format_lines(board, search.multipv), "complete")
+
+
+def summary(lines):
+    return [lines[0]["eval"], lines[0]["move"], lines[0]["depth"]] if lines else None
+
+
+def history_evals(board, sans, known, cache=None, multipv=None, previous=()):
+    # Best line for each earlier position, from this run or from saved checkpoints.
+    evals = []
+    replay = board.root()
+    root = replay.fen()
+    for index, move in enumerate(board.move_stack):
+        entry = previous[index] if index < len(previous) else None
+        entry = entry or known.get((root, tuple(sans[:index])))
+        if entry is None and cache is not None:
+            count = min(multipv, replay.legal_moves.count())
+            entry = summary(cache.load(cache.key(replay, count))[1])
+        evals.append(entry)
+        replay.push(move)
+    return evals
 
 
 def print_lines(position, lines):
@@ -322,11 +346,14 @@ async def live_frames(client, path, viewer):
 async def watch(client, path, engine, args, viewer, explorer=None, cache=None):
     histories = {}
     lookups = {}
+    known = {}
     active_id = None
     active_search = None
 
     async def search_position(board, game_id, move_history):
         def publish(lines, state):
+            if lines:
+                known[move_history] = summary(lines)
             if active_id != game_id or histories[game_id] != move_history:
                 return
             current = viewer.games[game_id]
@@ -350,9 +377,16 @@ async def watch(client, path, engine, args, viewer, explorer=None, cache=None):
                     )):
                         continue
                     position["lines"] = previous["lines"]
+                    position["evals"] = previous["evals"]
                     position["masters"] = previous["masters"]
                     position["analysis_state"] = previous["analysis_state"]
                 else:
+                    old = histories.get(game_id)
+                    extends = old and old[0] == move_history[0] and move_history[1][:len(old[1])] == old[1]
+                    position["evals"] = history_evals(
+                        board, position["moves"], known, cache, args.multipv if cache else None,
+                        viewer.games[game_id]["evals"] if extends else (),
+                    )
                     if active_search is not None and not active_search.done():
                         active_search.cancel()
                         if active_id != game_id:
@@ -371,7 +405,8 @@ async def watch(client, path, engine, args, viewer, explorer=None, cache=None):
 
 async def analyse_snapshot(viewer, engine, games, args, explorer, cache):
     positions = [snapshot(game) for game in games]
-    for _, position in positions:
+    for board, position in positions:
+        position["evals"] = history_evals(board, position["moves"], {}, cache, args.multipv)
         viewer.set_game(position)
         print_position(position)
     async with asyncio.TaskGroup() as tasks:

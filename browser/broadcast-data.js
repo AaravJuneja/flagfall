@@ -1,6 +1,6 @@
 import { castlingSide } from "chessops/chess";
 import { lichessRules, lichessVariant } from "chessops/compat";
-import { makeFen, parseFen } from "chessops/fen";
+import { INITIAL_FEN, makeFen, parseFen } from "chessops/fen";
 import { PgnParser, parseComment, startingPosition } from "chessops/pgn";
 import { makeSan, makeSanVariation, parseSan } from "chessops/san";
 import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
@@ -119,21 +119,26 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
   const pos = start.unwrap();
   const startingTurn = pos.turn;
   const firstMove = pos.fullmoves;
+  const startingFen = makeFen(pos.toSetup());
   const clocks = { white: null, black: null };
   const played = [];
+  const evals = [null];
   let lastMove = null;
   let lastUci = null;
   for (const node of moves.mainline()) {
     const move = parseSan(pos, node.san);
     if (!move) break; // Keep the last legal position if a live feed publishes a bad move.
+    let evaluation = null;
     for (const comment of node.comments ?? []) {
-      const { clock } = parseComment(comment);
+      const { clock, evaluation: score } = parseComment(comment);
       if (clock !== undefined) clocks[pos.turn] = clock;
+      if (score) evaluation = scoreText(score.mate, score.pawns * 100);
     }
     const side = castlingSide(pos, move);
     lastUci = makeUci(side ? { ...move, to: kingCastlesTo(pos.turn, side) } : move);
     lastMove = `${pos.fullmoves}${pos.turn === "white" ? ". " : "..."}${node.san}`;
     played.push(node.san);
+    evals.push(evaluation && [evaluation, null, null]);
     pos.play(move);
   }
 
@@ -158,6 +163,8 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
     starting_turn: startingTurn,
     first_move: firstMove,
     clocks,
+    evals,
+    ...(startingFen === INITIAL_FEN ? {} : { starting_fen: startingFen }),
     received_at: receivedAt,
     terminal: pos.isEnd(),
     public_game: Boolean(publicGameId),
@@ -182,8 +189,29 @@ export async function getRoundGames(id, signal) {
 }
 
 export async function getPublicGame(id, signal) {
-  const pgn = await lichess.request(`/game/export/${id}?clocks=true&evals=false&opening=true`, { read: "text", signal });
+  const pgn = await lichess.request(`/game/export/${id}?clocks=true&evals=true&opening=true`, { read: "text", signal });
   return parseGames(pgn, id);
+}
+
+// Positions along a game's main line, so earlier moves can be shown and analysed.
+export function replayGame({ starting_fen: start, moves = [], variant = "standard" }) {
+  const pos = parseFen(start ?? INITIAL_FEN).chain((setup) => setupPosition(lichessRules(variant), setup)).unwrap();
+  const plies = [{ fen: makeFen(pos.toSetup()), uci: null, label: null, terminal: pos.isEnd() }];
+  for (const san of moves) {
+    const move = parseSan(pos, san);
+    if (!move) break;
+    const side = castlingSide(pos, move);
+    const uci = makeUci(side ? { ...move, to: kingCastlesTo(pos.turn, side) } : move);
+    const label = `${pos.fullmoves}${pos.turn === "white" ? ". " : "..."}${san}`;
+    pos.play(move);
+    plies.push({ fen: makeFen(pos.toSetup()), uci, label, terminal: pos.isEnd() });
+  }
+  return plies;
+}
+
+function scoreText(mate, cp) {
+  if (Number.isFinite(mate)) return `#${mate >= 0 ? "+" : ""}${mate}`;
+  return Number.isFinite(cp) ? `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}` : null;
 }
 
 function formatLine(pos, { moves, mate, cp }, depth) {
@@ -197,8 +225,7 @@ function formatLine(pos, { moves, mate, cp }, depth) {
     position.play(move);
   }
   if (!variation.length) return null;
-  const score = Number.isFinite(mate) ? `#${mate >= 0 ? "+" : ""}${mate}` : `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}`;
-  return { eval: score, depth, move: makeSan(pos, variation[0]), pv: makeSanVariation(pos, variation) };
+  return { eval: scoreText(mate, cp), depth, move: makeSan(pos, variation[0]), pv: makeSanVariation(pos, variation) };
 }
 
 const analyses = new Map();

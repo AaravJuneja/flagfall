@@ -1,6 +1,6 @@
 import {
   analysisDelay, analysisKey, cachedAnalysis, directory, evaluate, getPublicGame, getRoundGames,
-  getRoundInfo, getTour, parseSource, publicId,
+  getRoundInfo, getTour, parseSource, publicId, replayGame,
 } from "./broadcast-data.js";
 
 const CHAMPIONSHIP = "qfkdt8mn";
@@ -223,14 +223,16 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }, Math.min(wait, 2_147_483_647));
   }
 
-  function choose(game, fromClick = false) {
+  function choose(game, fromClick = false, force = false) {
     const key = [game.id, analysisKey(game), game.public_game ? game.result : ""].join(" ");
     if (fromClick && !source.game) {
       source.board = game.id;
       const path = route({ tour: source.tour, round: source.round.id, board: publicId(game.id) });
       history.replaceState(null, "", path);
     }
-    if (key === selectedKey) return;
+    // A refresh must not replace the analysis of an earlier move the viewer is looking at.
+    const viewed = selected();
+    if (!force && (key === selectedKey || (viewed && analysisKey(viewed) !== analysisKey(game)))) return;
     selectedKey = key;
     clearAnalysis();
     if (game.terminal || (game.public_game && game.result === "*")) {
@@ -257,8 +259,8 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     if (document.hidden) {
       clearTimeout(refreshTimer);
       clearAnalysis();
-    } else if (source) {
-      if (refreshAt) scheduleRefresh(Math.max(0, refreshAt - Date.now()));
+    } else {
+      if (source && refreshAt) scheduleRefresh(Math.max(0, refreshAt - Date.now()));
       const game = selected();
       if (game?.analysis_state === "cloud_waiting" || game?.analysis_state === "cloud_paused") {
         queueAnalysis(game, { fallback: game.provider === "Stockfish Online" });
@@ -306,5 +308,5 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }
   }
 
-  return { openDialog, openRoute, choose };
+  return { openDialog, openRoute, choose, cancelAnalysis: clearAnalysis, replay: replayGame };
 }

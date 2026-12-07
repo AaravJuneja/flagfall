@@ -48,6 +48,10 @@ The engine uses all CPU threads available to the process and sets its hash to on
 
 Right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
 
+Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game. An earlier position first shows the line Flagfall's Stockfish saved for it, then asks Lichess cloud for up to three lines; **Run free analysis** covers positions the cloud doesn't have. **Open in Lichess analysis** opens the shown position on Lichess.
+
+Moves are marked `?!` inaccuracy, `?` mistake, or `??` blunder using [Lichess's open formula](https://github.com/lichess-org/lila/blob/master/modules/tree/src/main/Advice.scala): the drop in the mover's winning chances between the evaluations before and after the move. Once every position in a game has an evaluation, each player's accuracy appears under the moves, computed as on [Lichess](https://lichess.org/page/accuracy). Championship games get evaluations from the local engine as it follows them. Other games get them from Lichess's own computer analysis when the game has one, and from cloud results as you step through moves. Labels such as Brilliant and Great are Chess.com features without a published formula, so Flagfall leaves them out.
+
 Positive evaluations favor White. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
 
 ### Other Lichess games

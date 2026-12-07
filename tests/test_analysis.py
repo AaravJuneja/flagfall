@@ -9,7 +9,7 @@ import chess
 import chess.engine
 
 from analysis_cache import AnalysisCache
-from chess_live import analyse
+from chess_live import analyse, history_evals
 
 
 class AnalysisTests(unittest.IsolatedAsyncioTestCase):
@@ -47,3 +47,7 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(updates, [
                     ("restoring", [18, 18]), ("searching", [20, 20]), ("complete", [20, 20]),
                 ])
+
+                later = board.copy()
+                later.push_san("e4")
+                self.assertEqual(history_evals(later, ["e4"], {}, cache, args.multipv), [["+0.19", "e4", 20]])

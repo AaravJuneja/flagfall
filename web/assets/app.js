@@ -31,7 +31,13 @@ const state = {
   link: "connecting",
   clock: null,
   context: {},
+  // Index of the position being reviewed (0 is the start), or null to follow the game.
+  ply: null,
+  review: null,
+  history: null,
 };
+const cloudEvals = new Map();
+let broadcastApi = null;
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -93,6 +99,116 @@ function whiteShare(text) {
   const value = Number.parseFloat(raw);
   if (!Number.isFinite(value)) return 0.5;
   return 1 / (1 + Math.exp(-0.368 * value));
+}
+
+/* Move review: Lichess's published formulas (lichess.org/page/accuracy and lila's Advice.scala) */
+
+const JUDGEMENTS = {
+  inaccuracy: { glyph: "?!", name: "Inaccuracy" },
+  mistake: { glyph: "?", name: "Mistake" },
+  blunder: { glyph: "??", name: "Blunder" },
+};
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+const winningChances = (cp) => 2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
+
+// "#+3" means White mates; "#-0" means White has been mated.
+function parseScore(text) {
+  const raw = String(text ?? "");
+  const mate = raw.match(/^#([+-]?)(\d+)$/);
+  if (mate) return { mate: Number(mate[2]), white: mate[1] !== "-" };
+  const pawns = Number.parseFloat(raw);
+  return Number.isFinite(pawns) ? { cp: Math.round(pawns * 100) } : null;
+}
+
+function winPercent(score) {
+  const cp = score.mate === undefined ? score.cp : score.white ? 1000 : -1000;
+  return 50 + 50 * winningChances(clamp(cp, -1000, 1000));
+}
+
+function judgement(before, after, white) {
+  const sign = white ? 1 : -1;
+  if (before.cp !== undefined && after.cp !== undefined) {
+    const drop = winningChances(before.cp * sign) - winningChances(after.cp * sign);
+    return drop >= 0.3 ? "blunder" : drop >= 0.2 ? "mistake" : drop >= 0.1 ? "inaccuracy" : null;
+  }
+  const against = after.mate !== undefined && after.white !== white;
+  if (before.cp !== undefined && against) {
+    const cp = before.cp * sign;
+    return cp < -999 ? "inaccuracy" : cp < -700 ? "mistake" : "blunder";
+  }
+  if (before.mate !== undefined && before.white === white && (after.cp !== undefined || against)) {
+    const cp = (after.cp ?? 0) * sign;
+    return cp > 999 ? "inaccuracy" : cp > 700 ? "mistake" : "blunder";
+  }
+  return null;
+}
+
+function gameAccuracy(scores, startWhite) {
+  const wins = scores.map(winPercent);
+  const size = clamp(Math.floor((wins.length - 1) / 10), 2, 8);
+  const windows = Array.from({ length: Math.max(0, Math.min(size, wins.length) - 2) }, () => wins.slice(0, size));
+  for (let i = 0; i === 0 || i + size <= wins.length; i++) windows.push(wins.slice(i, i + size));
+  const weights = windows.map((values) => {
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
+    return clamp(Math.sqrt(variance), 0.5, 12);
+  });
+  const sides = { white: [], black: [] };
+  for (let i = 0; i + 1 < wins.length; i++) {
+    const white = (i % 2 === 0) === startWhite;
+    const [before, after] = white ? [wins[i], wins[i + 1]] : [wins[i + 1], wins[i]];
+    const accuracy = after >= before ? 100 :
+      clamp(103.1668100711649 * Math.exp(-0.04354415386753951 * (before - after)) - 2.166924740191411, 0, 100);
+    sides[white ? "white" : "black"].push([accuracy, weights[i]]);
+  }
+  const result = {};
+  for (const [side, moves] of Object.entries(sides)) {
+    if (!moves.length) continue;
+    const weighted = moves.reduce((sum, [a, w]) => sum + a * w, 0) / moves.reduce((sum, [, w]) => sum + w, 0);
+    const harmonic = moves.length / moves.reduce((sum, [a]) => sum + 1 / a, 0);
+    result[side] = Math.round((weighted + harmonic) / 2);
+  }
+  return result;
+}
+
+function historyFor(game) {
+  if (!game || !broadcastApi) return null;
+  if (state.history?.game === game) return state.history.plies;
+  const key = JSON.stringify([game.id, game.starting_fen, game.variant, game.moves]);
+  const plies = state.history?.key === key ? state.history.plies : broadcastApi.replay(game);
+  state.history = { game, key, plies };
+  return plies;
+}
+
+const startsWhite = (game) => (game.starting_fen?.split(" ")[1] ?? "w") === "w";
+
+// The evaluation of the position after `ply` moves, if any source has one.
+function scoreAt(game, ply) {
+  const stored = game.evals?.[ply];
+  if (stored) return { text: stored[0], best: stored[1] };
+  const count = game.moves?.length ?? 0;
+  if (ply === count) {
+    const top = game.lines?.[0];
+    if (top?.eval) return { text: top.eval, best: top.move };
+    if (game.terminal) {
+      const mated = game.moves[count - 1]?.endsWith("#");
+      return { text: mated ? (game.fen.split(" ")[1] === "b" ? "#+0" : "#-0") : "0.00" };
+    }
+  }
+  const fen = historyFor(game)?.[ply]?.fen;
+  const cloud = fen && cloudEvals.get(`${game.variant ?? "standard"} ${fen}`);
+  if (cloud) return cloud;
+  return ply === 0 && !game.starting_fen ? { text: "+0.15" } : null;
+}
+
+function judgeMove(game, index) {
+  const before = scoreAt(game, index);
+  const after = scoreAt(game, index + 1);
+  const best = before?.best ?? null;
+  const scores = [parseScore(before?.text), parseScore(after?.text)];
+  const kind = scores[0] && scores[1] ? judgement(scores[0], scores[1], (index % 2 === 0) === startsWhite(game)) : null;
+  return { kind, best, isBest: Boolean(best) && best === game.moves[index] };
 }
 
 /* Position */
@@ -250,8 +366,20 @@ function renderBoard(game) {
   $("board-desc").textContent = describePosition(squares);
 }
 
+const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+
+function materialBalance(squares) {
+  let balance = 0;
+  for (const ch of squares.values()) {
+    const value = PIECE_VALUES[ch.toLowerCase()] ?? 0;
+    balance += ch === ch.toUpperCase() ? value : -value;
+  }
+  return balance;
+}
+
 function renderPlayers(game) {
-  const { turn } = parseFen(game?.fen);
+  const { squares, turn } = parseFen(game?.fen);
+  const balance = materialBalance(squares);
   const sides = [
     { key: "white", label: "White", color: "w" },
     { key: "black", label: "Black", color: "b" },
@@ -267,6 +395,7 @@ function renderPlayers(game) {
     const title = game.titles?.[side.key];
     const rating = game.ratings?.[side.key];
     const toMove = game.result === "*" && turn === side.color;
+    const ahead = side.color === "w" ? balance : -balance;
     node.dataset.toMove = String(toMove);
     node.dataset.low = String(text !== null && seconds < LOW_TIME_SECONDS);
     node.replaceChildren(
@@ -277,6 +406,7 @@ function renderPlayers(game) {
         title && title !== "?" ? el("span", { class: "player-meta", text: `${title} ` }) : "",
         game[side.key] || side.label,
         rating && rating !== "?" ? el("span", { class: "player-meta", text: ` ${rating}` }) : "",
+        ahead > 0 ? el("span", { class: "player-meta", title: `Ahead by ${ahead} in material`, text: ` +${ahead}` }) : "",
       ),
       text === null
         ? ""
@@ -288,7 +418,7 @@ function renderPlayers(game) {
           ),
     );
   }
-  renderClocks(game);
+  renderClocks();
 }
 
 function renderClocks(game = state.games.get(state.selectedId)) {
@@ -328,7 +458,7 @@ function renderClocks(game = state.games.get(state.selectedId)) {
 
 function renderEval(game) {
   const top = game?.lines?.[0];
-  $("evalbar-white").parentElement.dataset.unknown = String(browseMode && !top);
+  $("evalbar-white").parentElement.dataset.unknown = String((browseMode || Boolean(game?.reviewing)) && !top);
   const share = top ? whiteShare(top.eval) : 0.5;
   $("evalbar-white").style.transform = `scaleY(${share.toFixed(3)})`;
 }
@@ -376,6 +506,12 @@ function renderLines(game) {
   const list = $("lines");
   const lines = game?.lines ?? [];
   // Older servers omit analysis_state; treat empty lines on a live game as a search in progress.
+  const link = $("lichess-link");
+  link.hidden = !game;
+  if (game) {
+    const variant = game.variant && game.variant !== "standard" ? `${game.variant}/` : "";
+    link.href = `https://lichess.org/analysis/${variant}${encodeURI(game.fen.replaceAll(" ", "_"))}`;
+  }
   const analysis = game?.analysis_state ?? (game && browseMode ? "cloud_waiting" :
     game && game.result === "*" && !lines.length ? "searching" : null);
   const publisherOffline = state.link === "lost" || state.status.state === "publisher_offline";
@@ -428,33 +564,112 @@ function renderLines(game) {
   );
 }
 
+let movesKey = null;
+
+function fillMove(button, san, kind) {
+  button.replaceChildren(san, ...(kind ? [
+    el("span", { class: "mv-glyph", "data-kind": kind, "aria-hidden": "true", text: JUDGEMENTS[kind].glyph }),
+    el("span", { class: "sr-only", text: `, ${kind}` }),
+  ] : []));
+}
+
+// Updates arrive often, so change only the cells that differ. Replacing the list
+// under the pointer would drop clicks, hover, and keyboard focus.
+function patchMoves(list, game, kinds, current) {
+  const key = JSON.stringify([game.id, game.starting_turn, game.first_move]);
+  const known = movesKey?.key === key && movesKey.moves.every((san, index) => san === game.moves[index]);
+  if (!known || movesKey.moves.length > game.moves.length) {
+    list.replaceChildren();
+    movesKey = { key, moves: [], kinds: [], buttons: [], rows: [], current: -1 };
+  }
+  const offset = game.starting_turn === "black" ? 1 : 0;
+  game.moves.forEach((san, index) => {
+    if (index < movesKey.moves.length) {
+      if (movesKey.kinds[index] !== kinds[index]) fillMove(movesKey.buttons[index], san, kinds[index]);
+      movesKey.kinds[index] = kinds[index];
+      return;
+    }
+    const button = el("button", { class: "mv", type: "button", "data-ply": index + 1 });
+    fillMove(button, san, kinds[index]);
+    const row = Math.floor((index + offset) / 2);
+    if (!movesKey.rows[row]) {
+      const number = el("span", { class: "no", text: String(row + (game.first_move ?? 1)) });
+      movesKey.rows[row] = el("li", {}, number, el("span", { class: "mv" }), el("span", { class: "mv" }));
+      list.append(movesKey.rows[row]);
+    }
+    movesKey.rows[row].children[1 + ((index + offset) % 2)].replaceWith(button);
+    movesKey.moves.push(san);
+    movesKey.kinds.push(kinds[index]);
+    movesKey.buttons.push(button);
+  });
+  if (movesKey.current !== current) {
+    movesKey.buttons[movesKey.current]?.removeAttribute("aria-current");
+    movesKey.buttons[current]?.setAttribute("aria-current", "true");
+    movesKey.current = current;
+  }
+}
+
 function renderMoves(game, switched) {
   const list = $("moves");
   $("opening").textContent = game?.opening || "";
   const moves = game?.moves ?? [];
   const nearEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 24;
+  const live = state.ply === null;
+  $("move-nav").hidden = !moves.length;
+  $("move-prev").disabled = (state.ply ?? moves.length) <= 0;
+  $("move-next").disabled = live;
+  $("move-live").hidden = live;
 
   if (!moves.length) {
+    movesKey = null;
+    summaryKey = null;
+    $("review-summary").hidden = true;
     list.replaceChildren(el("li", { class: "moves-empty", text: game ? "No moves yet." : "Moves appear once a game arrives." }));
     return;
   }
 
-  const rows = [];
-  const start = game.starting_turn === "black" ? -1 : 0;
-  for (let i = start; i < moves.length; i += 2) {
-    const number = (i - start) / 2 + (game.first_move ?? 1);
-    const cell = (index) =>
-      index >= 0 && index < moves.length
-        ? el("span", {
-            class: "mv",
-            text: moves[index],
-            "aria-current": index === moves.length - 1 ? "true" : null,
-          })
-        : el("span", { class: "mv" });
-    rows.push(el("li", {}, el("span", { class: "no", text: String(number) }), cell(i), cell(i + 1)));
+  const judged = moves.map((_, index) => judgeMove(game, index));
+  const scores = Array.from({ length: moves.length + 1 }, (_, ply) => scoreAt(game, ply)?.text ?? null);
+  renderSummary(game, scores, judged);
+  patchMoves(list, game, judged.map(({ kind }) => kind), live ? moves.length - 1 : state.ply - 1);
+  if (!live) {
+    const node = list.querySelector('[aria-current="true"]');
+    if (node && (node.offsetTop < list.scrollTop || node.offsetTop + node.offsetHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = node.offsetTop - list.clientHeight / 2;
+    }
+  } else if (switched || nearEnd) {
+    list.scrollTop = list.scrollHeight;
   }
-  list.replaceChildren(...rows);
-  if (switched || nearEnd) list.scrollTop = list.scrollHeight;
+}
+
+let summaryKey = null;
+
+// Accuracy needs an evaluation for every position, as on Lichess.
+function renderSummary(game, scores, judged) {
+  const parsed = scores.map(parseScore);
+  const summary = $("review-summary");
+  const rows = [];
+  if (!parsed.some((score) => !score)) {
+    const accuracy = gameAccuracy(parsed, startsWhite(game));
+    for (const side of ["white", "black"]) {
+      if (accuracy[side] === undefined) continue;
+      const white = side === "white";
+      const counts = Object.keys(JUDGEMENTS).map((kind) => {
+        const count = judged.filter((move, index) => move.kind === kind && ((index % 2 === 0) === startsWhite(game)) === white).length;
+        return count ? `${count} ${count === 1 ? kind : kind.replace(/y$/, "ie")}${count === 1 ? "" : "s"}` : null;
+      }).filter(Boolean);
+      rows.push([game[side] || (white ? "White" : "Black"), `${accuracy[side]}% accuracy`, counts.join(", ") || "No errors"]);
+    }
+  }
+  const key = JSON.stringify(rows);
+  if (key === summaryKey) return;
+  summaryKey = key;
+  summary.hidden = !rows.length;
+  summary.replaceChildren(...rows.map(([name, accuracy, errors]) => el("li", {},
+    el("span", { class: "summary-name", text: name }),
+    el("strong", { text: accuracy }),
+    el("span", { class: "summary-errors", text: errors }),
+  )));
 }
 
 let freshnessKey = null;
@@ -471,33 +686,100 @@ function renderFreshness() {
   const received = new Date(game.received_at);
   const count = game.moves?.length ?? 0;
   const paused = state.link === "lost" || state.status.state === "reconnecting";
+  const reviewing = state.ply !== null;
   const result = game.result !== "*" ? `${RESULT_TEXT[game.result] ?? game.result}. ` : "";
-  const san = count ? game.last_move ?? game.moves[count - 1] : null;
-  const updated = Number.isNaN(received.getTime()) ? "" :
+  const san = reviewing ? historyFor(game)?.[state.ply]?.label : count ? game.last_move ?? game.moves[count - 1] : null;
+  let updated = Number.isNaN(received.getTime()) ? "" :
     `${browseMode ? "Checked" : "Updated"} ${ago(Date.now() - received.getTime())}, at ${clockTime(received)}.`;
+  if (reviewing) {
+    const verdict = state.ply ? judgeMove(game, state.ply - 1) : null;
+    updated = verdict?.kind
+      ? `${JUDGEMENTS[verdict.kind].name}.${verdict.best && !verdict.isBest ? ` ${verdict.best} was best.` : ""}`
+      : verdict?.isBest ? "Best move." : san ? "" : "Viewing the starting position.";
+  }
   // This runs every second; skip the DOM when the visible text is unchanged.
-  const key = JSON.stringify([result, san, updated, paused]);
+  const key = JSON.stringify([result, san, updated, paused, reviewing]);
   if (key === freshnessKey) return;
   freshnessKey = key;
-  node.replaceChildren(result);
-  if (san) node.append("Last move ", el("span", { class: "last-move", text: san }), ". ");
+  node.replaceChildren(reviewing ? "" : result);
+  if (san) node.append(reviewing ? "Viewing " : "Last move ", el("span", { class: "last-move", text: san }), ". ");
   node.append(updated);
   if (paused) node.append(" ", el("span", { class: "alert", text: "Updates paused until the connection recovers." }));
 }
 
+// The game as shown: the live position, or an earlier one while reviewing.
+function viewedGame() {
+  const game = state.games.get(state.selectedId) ?? null;
+  const entry = state.ply === null ? null : historyFor(game)?.[state.ply];
+  if (!entry || state.ply >= game.moves.length || entry.fen !== state.review.fen) {
+    leaveReview();
+    return game;
+  }
+  return {
+    ...game, ...state.review, reviewing: true, variant: game.variant ?? "standard", fen: entry.fen,
+    last_move: entry.label, last_move_uci: entry.uci, moves: game.moves.slice(0, state.ply),
+    terminal: entry.terminal, clocks: {}, masters: null,
+  };
+}
+
+function leaveReview() {
+  if (state.ply === null) return;
+  state.ply = null;
+  state.review = null;
+  clearAnnotations();
+  if (broadcastApi) {
+    if (browseMode && state.selectedId) broadcastApi.choose(state.games.get(state.selectedId), false, true);
+    else broadcastApi.cancelAnalysis();
+  }
+}
+
+async function review(ply) {
+  const id = state.selectedId;
+  const count = state.games.get(id)?.moves?.length ?? 0;
+  if (!count || ply === null || ply >= count) {
+    leaveReview();
+    renderGame(false);
+    return;
+  }
+  let api;
+  try {
+    api = await loadBroadcasts();
+  } catch {
+    announce("Earlier moves could not load.");
+    return;
+  }
+  // Live updates may have replaced the game object while the module loaded.
+  const game = state.games.get(state.selectedId);
+  if (state.selectedId !== id || !game) return;
+  const entry = historyFor(game)?.[Math.max(0, ply)];
+  if (!entry) return;
+  const saved = game.evals?.[Math.max(0, ply)];
+  const line = saved?.[1] ? { eval: saved[0], move: saved[1], depth: saved[2], pv: saved[1] } : null;
+  if (state.ply !== Math.max(0, ply)) clearAnnotations();
+  state.ply = Math.max(0, ply);
+  state.review = {
+    fen: entry.fen, saved: line, lines: line ? [line] : [], analysis_state: "cloud_waiting",
+    provider: line ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
+  };
+  renderGame(false);
+  announce(entry.label ? `Viewing ${entry.label}.` : "Viewing the starting position.");
+  api.choose(viewedGame(), false, true);
+}
+
 function renderGame(switched = false) {
   const game = state.games.get(state.selectedId) ?? null;
+  const view = viewedGame();
   const round = state.context.round || (game?.round && game.round !== "?" ? `round ${game.round}` : "");
   $("game-title").textContent = game
     ? `${game.white || "White"} v ${game.black || "Black"}`
     : state.context.emptyTitle ?? "Waiting for a game";
   document.title = game ? `Flagfall: ${game.white} v ${game.black}${round ? `, ${round}` : ""}` : "Flagfall";
   if (game && round) $("game-title").append(el("span", { class: "sr-only", text: `, ${round}` }));
-  renderBoard(game);
-  renderPlayers(game);
-  renderEval(game);
-  renderLines(game);
-  renderMasters(game);
+  renderBoard(view);
+  renderPlayers(view);
+  renderEval(view);
+  renderLines(view);
+  renderMasters(view);
   renderMoves(game, switched);
   renderFreshness();
 }
@@ -599,8 +881,11 @@ function latestGameId() {
 
 function select(id, { pinned }) {
   const switched = id !== state.selectedId;
-  if (switched) clearAnnotations();
   state.selectedId = id;
+  if (switched) {
+    leaveReview();
+    clearAnnotations();
+  }
   state.pinned = pinned;
   renderGames();
   renderGame(switched);
@@ -618,7 +903,7 @@ function loadBroadcasts() {
   broadcasts ??= import("./broadcasts.js").then(({ setupBroadcasts }) => setupBroadcasts({
     el,
     announce,
-    selected: () => state.games.get(state.selectedId),
+    selected: viewedGame,
     setContext(context) {
       Object.assign(state.context, context);
       if (context.name) {
@@ -634,10 +919,22 @@ function loadBroadcasts() {
       renderLink();
     },
     setAnalysis(game, result) {
-      const update = { ...game, analysis_state: result.state, analysis_message: result.message, lines: result.lines, provider: result.provider };
-      state.games.set(game.id, update);
-      renderEval(update);
-      renderLines(update);
+      const top = result.lines?.[0];
+      if (top) cloudEvals.set(`${game.variant ?? "standard"} ${game.fen}`, { text: top.eval, best: top.move });
+      const analysis = { analysis_state: result.state, analysis_message: result.message, lines: result.lines, provider: result.provider };
+      if (game.reviewing) {
+        // Keep the saved local line when the cloud has nothing for this position.
+        const saved = state.review.saved;
+        Object.assign(state.review, analysis, !result.lines.length && saved ? { lines: [saved], provider: "Flagfall Stockfish" } : {});
+      } else {
+        const { reviewing, ...live } = { ...game, ...analysis };
+        state.games.set(game.id, live);
+      }
+      const view = viewedGame();
+      renderEval(view);
+      renderLines(view);
+      renderMoves(state.games.get(state.selectedId), false);
+      renderFreshness();
     },
     present(games, preferred) {
       const list = [...games.values()];
@@ -656,12 +953,15 @@ function loadBroadcasts() {
         Object.assign(game, { lines: previous.lines, analysis_state: previous.analysis_state,
           analysis_message: previous.analysis_message, provider: previous.provider });
       }
-      if (changed) clearAnnotations();
+      if (changed && state.ply === null) clearAnnotations();
       select(game?.id ?? null, { pinned: false });
       if (preferred && !games.has(preferred) && game) announce("That board left the round. Showing the first available game.");
       return game;
     },
-  })).catch((error) => {
+  })).then((api) => {
+    broadcastApi = api;
+    return api;
+  }, (error) => {
     broadcasts = null;
     throw error;
   });
@@ -676,21 +976,25 @@ function onGame(game) {
   game._movedAt = moved ? (Number.isNaN(receivedAt) ? Date.now() : receivedAt) : previous._movedAt;
   state.games.set(game.id, game);
 
-  const target = state.pinned && state.games.has(state.selectedId) ? state.selectedId : latestGameId();
+  const stay = (state.pinned || state.ply !== null) && state.games.has(state.selectedId);
+  const target = stay ? state.selectedId : latestGameId();
   if (target !== state.selectedId) {
     select(target, { pinned: state.pinned });
     return;
   }
   if (game.id === state.selectedId) {
-    if (moved) clearAnnotations();
+    if (moved && state.ply === null) clearAnnotations();
     if (moved || previous?.received_at !== game.received_at || previous?.result !== game.result ||
         previous?.clocks?.white !== game.clocks?.white || previous?.clocks?.black !== game.clocks?.black ||
         previous?.opening !== game.opening) {
       renderGame(false);
-    } else {
+    } else if (state.ply === null) {
       renderEval(game);
       renderLines(game);
+      renderMoves(game, false);
       if (Boolean(previous?.masters) !== Boolean(game.masters)) renderMasters(game);
+    } else {
+      renderMoves(game, false);
     }
     if (previous && moveCount > (previous.moves?.length ?? 0)) {
       announce(`Played ${game.last_move ?? game.moves[moveCount - 1]}.`);
@@ -726,7 +1030,7 @@ function connect() {
     state.link = "open";
     state.status = status;
     renderLink();
-    renderLines(state.games.get(state.selectedId));
+    renderLines(viewedGame());
   });
   source.addEventListener("game", (event) => {
     const game = parse(event);
@@ -750,7 +1054,7 @@ function connect() {
   source.addEventListener("error", () => {
     state.link = "lost";
     renderLink();
-    renderLines(state.games.get(state.selectedId));
+    renderLines(viewedGame());
     if (source.readyState === EventSource.CLOSED) {
       source.close();
       setTimeout(connect, retryMs);
@@ -820,6 +1124,26 @@ $("flip").addEventListener("click", () => {
   localStorage.setItem("flagfall.flipped", String(state.flipped));
   buildBoard();
   renderGame(false);
+});
+
+function step(delta) {
+  const count = state.games.get(state.selectedId)?.moves?.length ?? 0;
+  if (!count || (delta > 0 && state.ply === null)) return;
+  review(Math.max(0, (state.ply ?? count) + delta));
+}
+
+$("moves").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-ply]");
+  if (button) review(Number(button.dataset.ply));
+});
+$("move-prev").addEventListener("click", () => step(-1));
+$("move-next").addEventListener("click", () => step(1));
+$("move-live").addEventListener("click", () => review(null));
+document.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey ||
+      $("event-dialog")?.open || event.target.closest("input, select, textarea")) return;
+  event.preventDefault();
+  step(event.key === "ArrowLeft" ? -1 : 1);
 });
 
 $("game-list").addEventListener("click", (event) => {

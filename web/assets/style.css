@@ -8,6 +8,7 @@
 }
 
 :root {
+  scrollbar-color: color-mix(in srgb, var(--faint) 55%, transparent) transparent;
   color-scheme: dark;
   --page: #131c18;
   --raised: #1b2621;
@@ -93,6 +94,7 @@ ul {
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
@@ -118,6 +120,16 @@ ul {
 .quiet:hover {
   color: var(--text);
   background: var(--raised);
+}
+
+.quiet:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: none;
+}
+
+a.quiet {
+  text-decoration: none;
 }
 
 /* Layout */
@@ -150,9 +162,15 @@ ul {
 .desk {
   display: grid;
   grid-template-columns: minmax(0, 620px) minmax(280px, 1fr);
-  gap: 32px clamp(32px, 5vw, 64px);
+  grid-template-areas: "stage side" "stage moves";
+  grid-template-rows: auto 1fr;
+  gap: 40px clamp(32px, 5vw, 64px);
   align-items: start;
 }
+
+.stage { grid-area: stage; }
+.side { grid-area: side; }
+.side-moves { grid-area: moves; }
 
 /* Connection status */
 
@@ -633,7 +651,7 @@ ul {
 .table-dot { width: 8px; height: 8px; border-radius: 2px; border: 1px solid var(--faint); background: var(--piece-white); }
 .table-dot[data-black="true"] { background: var(--piece-black); }
 .game-list[data-mode="round"] .g-state { grid-row: auto; }
-.cloud-action { margin-top: 6px; }
+.lines-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0 -10px; }
 
 .lines {
   display: grid;
@@ -730,6 +748,7 @@ ul {
 }
 
 .moves {
+  position: relative;
   display: grid;
   grid-template-columns: 2.5em 6.5em 6.5em;
   gap: 2px 8px;
@@ -754,11 +773,57 @@ ul {
 .moves .mv {
   padding: 3px 8px;
   border-radius: 6px;
+  text-align: left;
+}
+
+.moves button.mv:not([aria-current="true"]):hover {
+  background: var(--raised);
 }
 
 .moves .mv[aria-current="true"] {
   color: var(--page);
   background: var(--brass);
+}
+
+.mv-glyph {
+  margin-left: 2px;
+  font-weight: 700;
+}
+
+.mv-glyph[data-kind="inaccuracy"] { color: var(--brass); }
+.mv-glyph[data-kind="mistake"] { color: color-mix(in srgb, var(--brass) 45%, var(--flag)); }
+.mv-glyph[data-kind="blunder"] { color: var(--flag); }
+.mv[aria-current="true"] .mv-glyph { color: inherit; }
+
+.move-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 0 0 -10px;
+}
+
+.review-summary {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.review-summary li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 12px;
+}
+
+.summary-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-errors {
+  grid-column: 1 / -1;
+  color: var(--muted);
 }
 
 .moves .moves-empty {
@@ -768,9 +833,85 @@ ul {
 
 /* Narrow screens */
 
+/* Wide screens: three columns that fit the window, with the board sized by the height. */
+@media (min-width: 1280px) and (min-height: 640px) {
+  :root {
+    --board: min(760px, calc(100svh - 290px));
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    max-width: 1600px;
+    height: 100svh;
+    padding-block: 20px;
+  }
+
+  .top { margin-bottom: 20px; }
+  .stage-head { margin-bottom: 12px; }
+
+  .desk {
+    flex: 1;
+    min-height: 0;
+    grid-template-columns: calc(var(--board) + 22px) minmax(300px, 1fr) minmax(240px, 320px);
+    grid-template-areas: "stage side moves";
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+
+  .stage {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .board-wrap {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: var(--board);
+    align-items: flex-start;
+    container-type: size;
+  }
+
+  .board,
+  .evalbar {
+    height: min(100cqw - 22px, 100cqh);
+  }
+
+  .board {
+    flex: none;
+    width: min(100cqw - 22px, 100cqh);
+    max-width: none;
+  }
+
+  .side {
+    min-height: 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding-right: 4px;
+  }
+
+  .side-moves,
+  .moves-panel {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .side-moves { overflow: hidden; }
+
+  .moves-panel .moves {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+}
+
 @media (max-width: 880px) {
   .desk {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "stage" "side" "moves";
+    grid-template-rows: none;
   }
 
   .board {
