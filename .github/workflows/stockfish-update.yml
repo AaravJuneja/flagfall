@@ -29,8 +29,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           upstream=repos/official-stockfish/Stockfish
-          pin=scripts/stockfish-release.env
-          source "$pin"
+          source scripts/stockfish-release.env
 
           latest=$(gh api "$upstream/releases" | jq -c '
             map(select(.prerelease and (.draft | not) and
@@ -64,7 +63,7 @@ jobs:
           x86_64_digest=$(asset_digest stockfish-linux-x86-64-universal.tar.gz)
           arm64_digest=$(asset_digest stockfish-linux-arm64-universal.tar.gz)
           printf 'release=%s\nsource_commit=%s\nx86_64_digest=%s\narm64_digest=%s\n' \
-            "$tag" "$commit" "$x86_64_digest" "$arm64_digest" > "$pin"
+            "$tag" "$commit" "$x86_64_digest" "$arm64_digest" > scripts/stockfish-release.env
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Open or update the Stockfish pull request
