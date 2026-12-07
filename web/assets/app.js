@@ -41,6 +41,7 @@ let broadcastApi = null;
 // While the championship publisher is offline, the browser follows Lichess itself.
 // Games the relay still sends are kept aside for their saved evaluations.
 const mirror = { active: false, starting: false, retained: new Map() };
+const publisherOffline = () => mirror.active || state.status.state === "publisher_offline";
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -596,8 +597,7 @@ function renderLines(game) {
   }
   const analysis = game?.analysis_state ?? (game && browseMode ? "cloud_waiting" :
     game && game.result === "*" && !lines.length ? "searching" : null);
-  const publisherOffline = state.link === "lost" || state.status.state === "publisher_offline";
-  const searchState = publisherOffline && ["searching", "restoring"].includes(analysis) ? "paused" : analysis;
+  const searchState = (state.link === "lost" || publisherOffline()) && ["searching", "restoring"].includes(analysis) ? "paused" : analysis;
   list.dataset.searching = String(Boolean(game) && !lines.length && ["searching", "cloud_waiting"].includes(searchState));
   const cloudAction = $("cloud-action");
   if (cloudAction) {
@@ -863,8 +863,19 @@ function viewedGame() {
   return {
     ...game, ...state.review, reviewing: true, variant: game.variant ?? "standard", fen: entry.fen,
     last_move: entry.label, last_move_uci: entry.uci, moves: game.moves.slice(0, state.ply),
-    terminal: entry.terminal, clocks, masters: null,
+    terminal: entry.terminal, clocks, masters: null, prefer_local: !browseMode && !publisherOffline(),
   };
+}
+
+function analyseReview(game, fen) {
+  const saved = game.evals?.[state.ply];
+  const line = saved?.[1] ? { eval: saved[0], move: saved[1], depth: saved[2], pv: saved[1] } : null;
+  state.review = {
+    fen, saved: line, lines: line ? [line] : [], local_lines: line ? [line] : [], analysis_state: "cloud_waiting",
+    provider: line ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
+  };
+  renderGame(false);
+  broadcastApi.choose(viewedGame(), false, true);
 }
 
 function leaveReview() {
@@ -887,9 +898,8 @@ async function review(ply) {
     renderGame(false);
     return;
   }
-  let api;
   try {
-    api = await loadBroadcasts();
+    await loadBroadcasts();
   } catch {
     announce("Earlier moves could not load.");
     return;
@@ -897,19 +907,13 @@ async function review(ply) {
   // Live updates may have replaced the game object while the module loaded.
   const game = state.games.get(state.selectedId);
   if (state.selectedId !== id || !game) return;
-  const entry = historyFor(game)?.[Math.max(0, ply)];
+  ply = Math.max(0, ply);
+  const entry = historyFor(game)?.[ply];
   if (!entry) return;
-  const saved = game.evals?.[Math.max(0, ply)];
-  const line = saved?.[1] ? { eval: saved[0], move: saved[1], depth: saved[2], pv: saved[1] } : null;
-  if (state.ply !== Math.max(0, ply)) clearAnnotations();
-  state.ply = Math.max(0, ply);
-  state.review = {
-    fen: entry.fen, saved: line, lines: line ? [line] : [], local_lines: line ? [line] : [], analysis_state: "cloud_waiting",
-    provider: line ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
-  };
-  renderGame(false);
+  if (state.ply !== ply) clearAnnotations();
+  state.ply = ply;
+  analyseReview(game, entry.fen);
   announce(entry.label ? `Viewing ${entry.label}.` : "Viewing the starting position.");
-  api.choose(viewedGame(), false, true);
 }
 
 function renderGame(switched = false) {
@@ -1144,6 +1148,13 @@ function onGame(game) {
     } else {
       renderMoves(game, false);
     }
+    if (state.ply !== null) {
+      const saved = game.evals?.[state.ply];
+      const old = previous?.evals?.[state.ply];
+      if (saved?.[0] !== old?.[0] || saved?.[1] !== old?.[1] || saved?.[2] !== old?.[2]) {
+        analyseReview(game, state.review.fen);
+      }
+    }
     if (previous && moveCount > (previous.moves?.length ?? 0)) {
       announce(`Played ${game.last_move ?? game.moves[moveCount - 1]}.`);
     }
@@ -1206,7 +1217,8 @@ function stopMirror() {
   // Restore the relay's copies; it resends anything that changes.
   for (const [id, game] of mirror.retained) state.games.set(id, game);
   mirror.retained.clear();
-  select(state.pinned && state.games.has(state.selectedId) ? state.selectedId : latestGameId(), { pinned: state.pinned });
+  const stay = (state.pinned || state.ply !== null) && state.games.has(state.selectedId);
+  select(stay ? state.selectedId : latestGameId(), { pinned: state.pinned });
 }
 
 function parse(event) {
@@ -1231,16 +1243,17 @@ function connect() {
     const status = parse(event);
     if (!status) return;
     state.link = "open";
-    if (status.state === "publisher_offline") {
-      // The mirror reports its own status once it starts.
-      if (mirror.active) return;
-      startMirror();
-    } else {
-      stopMirror();
-    }
+    const offline = status.state === "publisher_offline";
+    // The mirror reports its own status once it starts.
+    if (offline && mirror.active) return;
+    const changed = offline !== publisherOffline();
     state.status = status;
+    if (offline) startMirror();
+    else stopMirror();
     renderLink();
-    renderLines(viewedGame());
+    const view = viewedGame();
+    if (changed && view?.reviewing) analyseReview(state.games.get(view.id), view.fen);
+    else renderLines(view);
   });
   source.addEventListener("game", (event) => {
     const game = parse(event);

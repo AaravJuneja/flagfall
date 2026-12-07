@@ -278,9 +278,8 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
       analysis = controller;
       if (fallback) updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: "Stockfish Online" });
       try {
-        // The championship always gets the deepest available remote analysis.
         const result = await evaluate(game, controller.signal, { fallback, deep: championship && !fallback });
-        updateAnalysis(game, result);
+        if (!controller.signal.aborted) updateAnalysis(game, result);
       } catch (error) {
         if (controller.signal.aborted) return;
         const provider = fallback ? "Stockfish Online" : championship ? "Remote analysis" : "Lichess cloud";

@@ -80,7 +80,7 @@ These games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis
 
 ### Remote analysis
 
-For the championship, the browser takes the deepest line available from these free sources:
+While `chess` is publishing, Flagfall shows its live analysis and prefers its saved best move in replay. If the engine has no saved line for a reviewed position, or the publisher has stopped, the browser uses the deepest match from these sources:
 
 - [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live analysis of the match on a 64-core server, including its saved analysis of earlier positions. The Worker relays it at `/sesse` and caches it at the edge for 15 seconds (10 minutes for earlier positions), so the number of viewers doesn't add load. Flagfall uses it only when Sesse's position matches the board.
 - Lichess cloud, checking both its one-line and three-line entries, which can differ in depth.
@@ -88,7 +88,7 @@ For the championship, the browser takes the deepest line available from these fr
 - The last lines and saved evaluations from your local engine.
 - Stockfish Online at depth 15, requested automatically when nothing else reaches that depth.
 
-The best move comes from the deepest source, and the alternatives from the deepest source that has them. Each line notes its depth and source when they differ. The live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
+In replay, an exact tablebase result takes priority even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. When the publisher is offline, the live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
 
 ## Deploying
 

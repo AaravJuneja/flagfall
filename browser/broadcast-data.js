@@ -404,8 +404,9 @@ async function onlineAnalysis(pos, game, signal) {
   return best ? { provider: "Stockfish Online", best, alternatives: [] } : null;
 }
 
-// The deepest best line wins. Alternatives come from the deepest source that has any.
-function combine(found) {
+// Unless native analysis has priority, the deepest best line wins.
+// Alternatives come from the deepest source that has any.
+function combine(found, preferred) {
   const exact = found.find((entry) => entry.exact);
   if (exact) {
     const engine = found.filter((entry) => !entry.exact && entry.best.move === exact.best.move)
@@ -413,7 +414,7 @@ function combine(found) {
     const best = engine ? { ...exact.best, pv: engine.best.pv } : exact.best;
     return { lines: [best, ...exact.alternatives], provider: exact.provider };
   }
-  const [top] = [...found].sort((a, b) => (b.best.depth ?? 0) - (a.best.depth ?? 0));
+  const top = preferred ?? [...found].sort((a, b) => (b.best.depth ?? 0) - (a.best.depth ?? 0))[0];
   if (!top) return null;
   const depthOf = (entry) => Math.min(...entry.alternatives.map((line) => line.depth ?? 0));
   const others = found.filter((entry) => entry.alternatives.some((line) => line.move !== top.best.move))
@@ -430,8 +431,14 @@ export function analysisKey(game) {
   return `${game.variant} ${game.fen}`;
 }
 
+function analysisCacheKey(game) {
+  // A result combined with native lines depends on those lines and whether they have priority.
+  const position = analysisKey(game);
+  return game.local_lines?.length ? JSON.stringify([position, game.prefer_local === true, game.local_lines]) : position;
+}
+
 export function cachedAnalysis(game) {
-  const cached = analyses.get(analysisKey(game));
+  const cached = analyses.get(analysisCacheKey(game));
   return cached && !(cached.until <= Date.now()) ? cached : undefined;
 }
 
@@ -442,7 +449,6 @@ export function analysisDelay() {
 // `fallback` asks Stockfish Online for one line. `deep` checks every free source, including Sesse
 // and Flagfall's own saved lines, and falls back to Stockfish Online automatically.
 export async function evaluate(game, signal, { fallback = false, deep = false } = {}) {
-  const key = analysisKey(game);
   const cached = cachedAnalysis(game);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
   signal.throwIfAborted();
@@ -458,11 +464,11 @@ export async function evaluate(game, signal, { fallback = false, deep = false } 
   signal.throwIfAborted();
   const found = settled.map((entry) => entry.status === "fulfilled" && entry.value).filter(Boolean);
   const local = (game.local_lines ?? []).filter((line) => line?.move && line.eval);
-  if (deep && local.length) {
-    found.push({ provider: "Flagfall Stockfish", best: local[0], alternatives: local.slice(1) });
-  }
+  const native = deep && local.length ? { provider: "Flagfall Stockfish", best: local[0], alternatives: local.slice(1) } : null;
+  const preferred = game.prefer_local ? native : null;
+  if (native) found.push(native);
   const failures = settled.filter((entry) => entry.status === "rejected").map((entry) => entry.reason);
-  if (deep && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
+  if (deep && !preferred && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
     try {
       const online = await onlineAnalysis(pos, game, signal);
       if (online) found.push(online);
@@ -471,13 +477,13 @@ export async function evaluate(game, signal, { fallback = false, deep = false } 
       failures.push(error);
     }
   }
-  const combined = combine(found);
+  const combined = combine(found, preferred);
   if (!combined && failures.length) throw failures.find((error) => error.status === 429) ?? failures[0];
   if (fallback && !combined) throw new Error("No Stockfish Online evaluation");
 
   const result = combined ? { state: "cloud_complete", ...combined } : { state: "cloud_missing", lines: [] };
   // A deep check of the live position is repeated, since the sources keep searching.
   if (deep && !game.reviewing) result.until = Date.now() + LIVE_TTL;
-  analyses.set(key, result);
+  analyses.set(analysisCacheKey(game), result);
   return result;
 }
