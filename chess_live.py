@@ -130,7 +130,7 @@ def format_lines(board, searches):
             "depth": info.get("depth"),
             "move": board.san(pv[0]) if pv else None,
             "uci": pv[0].uci() if pv else None,
-            "pv": board.variation_san(pv[:10]),
+            "pv": board.variation_san(pv if not lines else pv[:10]),
         })
     return lines
 

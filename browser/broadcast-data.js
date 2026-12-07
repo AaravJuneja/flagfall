@@ -262,11 +262,11 @@ function scoreText(mate, cp) {
   return Number.isFinite(cp) ? `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}` : null;
 }
 
-function formatLine(pos, { moves, mate, cp }, depth) {
+function formatLine(pos, { moves, mate, cp }, depth, moveLimit) {
   if (typeof moves !== "string" || (!Number.isFinite(mate) && !Number.isFinite(cp))) return null;
   const position = pos.clone();
   const variation = [];
-  for (const uci of moves.trim().split(/\s+/).slice(0, 10)) {
+  for (const uci of moves.trim().split(/\s+/, moveLimit)) {
     const move = parseUci(uci);
     if (!move || !position.isLegal(move)) break;
     variation.push(move);
@@ -311,7 +311,11 @@ export async function evaluate(game, signal, fallback = false) {
     const query = new URLSearchParams({ fen: game.fen, multiPv: 3, variant: game.variant });
     try {
       const data = await lichess.request(`/api/cloud-eval?${query}`, { signal });
-      const lines = data.pvs.map((pv) => formatLine(pos, pv, data.depth)).filter(Boolean);
+      const lines = [];
+      for (const pv of data.pvs) {
+        const line = formatLine(pos, pv, data.depth, lines.length ? 10 : undefined);
+        if (line) lines.push(line);
+      }
       if (lines.length) result = { state: "cloud_complete", lines, provider: "Lichess cloud" };
     } catch (error) {
       if (error.status !== 404) throw error;

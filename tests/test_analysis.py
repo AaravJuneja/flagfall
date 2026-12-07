@@ -9,10 +9,24 @@ import chess
 import chess.engine
 
 from analysis_cache import AnalysisCache
-from chess_live import analyse, history_evals
+from chess_live import analyse, format_lines, history_evals
 
 
 class AnalysisTests(unittest.IsolatedAsyncioTestCase):
+    def test_best_line_keeps_the_full_variation(self):
+        board = chess.Board()
+        score = chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE)
+        variations = [
+            [chess.Move.from_uci(uci) for uci in sequence.split()]
+            for sequence in (
+                "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6",
+                "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 b8d7",
+            )
+        ]
+        best, alternative = format_lines(board, [{"score": score, "pv": pv} for pv in variations])
+        self.assertEqual(best["pv"], board.variation_san(variations[0]))
+        self.assertEqual(alternative["pv"], board.variation_san(variations[1][:10]))
+
     async def test_restart_restores_depth_until_a_deeper_iteration_completes(self):
         board = chess.Board()
         args = SimpleNamespace(multipv=2, seconds=None)

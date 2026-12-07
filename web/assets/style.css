@@ -662,6 +662,7 @@ a.quiet {
   background: var(--raised);
   border-radius: 10px;
   padding-block: 10px;
+  align-items: start;
 }
 
 .line-key {
@@ -698,6 +699,7 @@ a.quiet {
 }
 
 .line-best .line-pv {
+  display: block;
   color: var(--text);
 }
 
