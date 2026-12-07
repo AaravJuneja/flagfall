@@ -6,7 +6,7 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. The installer below needs `curl`, `tar`, and `sha256sum` and supports Linux on x86-64 and ARM64. On other platforms, [download Stockfish 19](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19) and pass `--engine /path/to/stockfish`.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. The installer below needs `curl`, `tar`, and `sha256sum` and supports Linux on x86-64 and ARM64. On other platforms, [download the pinned Stockfish build](https://github.com/official-stockfish/Stockfish/releases/tag/stockfish-dev-20261206-4b89b17c) and pass `--engine /path/to/stockfish`.
 
 ```sh
 sh scripts/install-stockfish.sh
@@ -44,7 +44,7 @@ If the Lichess broadcast is unavailable, download the [championship PGN from The
 
 Stockfish searches continuously and shows up to three candidate lines by default. **Best move** shows the full continuation returned by the engine, which can change as the search deepens. Alternative lines show up to ten half-moves. If several boards update, the most recently changed position gets the engine. With a multi-game PGN or round snapshot, continuous mode analyses the last game. `--seconds N` limits each search. A terminal-only PGN or `--once` run then exits when analysis finishes.
 
-Continuous analysis saves the deepest complete set of lines in local SQLite under `$XDG_STATE_HOME/flagfall` (default `~/.local/state/flagfall`). On restart, Flagfall shows saved lines for the same position and move history until Stockfish goes deeper. Checkpoints saved before full continuations were supported still show their original, shorter lines until a deeper search completes.
+Continuous analysis saves the deepest complete set of lines in local SQLite under `$XDG_STATE_HOME/flagfall` (default `~/.local/state/flagfall`). On restart with the same engine build, Flagfall shows saved lines for the same position and move history until Stockfish goes deeper. Each build has its own checkpoints. Checkpoints saved before full continuations were supported still show their original, shorter lines until a deeper search completes.
 
 The Masters explorer shows the most played moves in the current position and adds historical play rates to matching Stockfish lines. Each percentage is the share of games in the [Lichess Masters database](https://lichess.org/api#tag/opening-explorer/GET/masters) that continued with that move. After a confirmed miss, Flagfall skips further requests along that game line and keeps any matches it has already cached. Use `--no-explorer` to skip the lookups. Local `--pgn` analysis works offline and does not query the explorer.
 
@@ -104,7 +104,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Feed and engine choices
 
-- [Stockfish 19](https://stockfishchess.org/blog/2026/stockfish-19/) is the stable upstream release and ranked first on the [December 4 CCRL 40/15 list](https://computerchess.org.uk/4040/rating_list_all.html). The installer verifies the pinned release archive against the upstream SHA-256 digest. NNUE is embedded in the executable.
+- Flagfall pins [Stockfish dev-20261206-4b89b17c](https://github.com/official-stockfish/Stockfish/releases/tag/stockfish-dev-20261206-4b89b17c). The November 29 development snapshot scored about 25 Elo above Stockfish 19 in [upstream eight-thread tests](https://github.com/official-stockfish/Stockfish/wiki/Regression-Tests#current-development). The installer verifies the archive against the upstream SHA-256 digest. NNUE is embedded in the executable. To use the [stable Stockfish 19 release](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19), pass its executable with `--engine`.
 - Lichess documents [tournament and round PGN streams](https://lichess.org/api#tag/broadcasts/GET/api/stream/broadcast/tour/{broadcastTourId}.pgn). Flagfall uses the moves, clocks, result, player titles and ratings, and opening when they appear in the PGN. It sends the full move history to one native UCI process. On disconnect it backs off and reconnects. On HTTP 429 it waits at least 60 seconds. The public championship stream works without a token. For authenticated access, set `LICHESS_TOKEN` to a Lichess token with `study:read` scope.
 - [Chess.com Events](https://www.chess.com/events/2026-fide-chess-world-championship/games) covers the same match. Its [PubAPI](https://www.chess.com/news/view/published-data-api) does not document a live move-by-move endpoint for this over-the-board event.
 
@@ -130,7 +130,7 @@ uv run --locked python -m unittest discover -s tests
 
 ## License
 
-Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish/tree/sf_19) is available upstream.
+Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish/tree/stockfish-dev-20261206-4b89b17c) is available upstream.
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
 
