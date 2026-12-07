@@ -6,7 +6,7 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. The installer below needs `curl`, `tar`, and `sha256sum` and supports Linux on x86-64 and ARM64. On other platforms, [download the pinned Stockfish build](https://github.com/official-stockfish/Stockfish/releases/tag/stockfish-dev-20261206-4b89b17c) and pass `--engine /path/to/stockfish`.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. The installer below needs `curl`, `tar`, and `sha256sum` and supports Linux on x86-64 and ARM64. On other platforms, download a build from the [Stockfish releases](https://github.com/official-stockfish/Stockfish/releases) and pass `--engine /path/to/stockfish`.
 
 ```sh
 sh scripts/install-stockfish.sh
@@ -104,7 +104,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Feed and engine choices
 
-- Flagfall pins [Stockfish dev-20261206-4b89b17c](https://github.com/official-stockfish/Stockfish/releases/tag/stockfish-dev-20261206-4b89b17c). The November 29 development snapshot scored about 25 Elo above Stockfish 19 in [upstream eight-thread tests](https://github.com/official-stockfish/Stockfish/wiki/Regression-Tests#current-development). The installer verifies the archive against the upstream SHA-256 digest. NNUE is embedded in the executable. To use the [stable Stockfish 19 release](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19), pass its executable with `--engine`.
+- Flagfall [pins an official Stockfish development build](scripts/stockfish-release.env). The installer verifies the archive against the upstream SHA-256 digest. When upstream removes an older development archive, the installer builds the pinned commit instead using `git`, `make`, and `g++`. NNUE is embedded in the executable. To use the [stable Stockfish 19 release](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19), pass its executable with `--engine`.
 - Lichess documents [tournament and round PGN streams](https://lichess.org/api#tag/broadcasts/GET/api/stream/broadcast/tour/{broadcastTourId}.pgn). Flagfall uses the moves, clocks, result, player titles and ratings, and opening when they appear in the PGN. It sends the full move history to one native UCI process. On disconnect it backs off and reconnects. On HTTP 429 it waits at least 60 seconds. The public championship stream works without a token. For authenticated access, set `LICHESS_TOKEN` to a Lichess token with `study:read` scope.
 - [Chess.com Events](https://www.chess.com/events/2026-fide-chess-world-championship/games) covers the same match. Its [PubAPI](https://www.chess.com/news/view/published-data-api) does not document a live move-by-move endpoint for this over-the-board event.
 
@@ -128,9 +128,11 @@ bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
+The [Stockfish updates workflow](.github/workflows/stockfish-update.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It opens or refreshes one pull request. After merging, pull the changes, run `sh scripts/install-stockfish.sh`, and restart `chess` to use the new engine.
+
 ## License
 
-Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish/tree/stockfish-dev-20261206-4b89b17c) is available upstream.
+Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish) is available upstream at the [pinned commit](scripts/stockfish-release.env).
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
 
