@@ -33,6 +33,9 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(position["clocks"], {"white": 7199, "black": 7198})
         self.assertEqual([move.uci() for move in board.move_stack], ["e2e4", "e7e5", "g1f3"])
 
+        game, = parse_games(START + "1. e4 e5 2. Nf3 Nc6 *")
+        self.assertEqual(snapshot(game)[1]["last_move"], "2...Nc6")
+
     async def test_masters_castling_matches_stockfish_uci_and_reuses_position(self):
         board = chess.Board("r3k2r/ppp2ppp/2n5/3pp3/3PP3/2N5/PPP2PPP/R3K2R w KQkq - 0 7")
         client = MagicMock()

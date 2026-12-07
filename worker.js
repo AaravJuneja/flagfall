@@ -29,13 +29,27 @@ function event(name, value) {
   return `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
 }
 
+// Serialize each update once so every connected viewer reuses the same strings.
+function frames(update) {
+  const games = update?.games ?? [];
+  return {
+    received: update?.received ?? 0,
+    status: update ? event("status", update.status) : null,
+    games: games.map((game) => [game.id, event("game", game)]),
+    roster: event("games", games.map((game) => game.id)),
+  };
+}
+
+const pausedFrame = event("status", paused);
+
 export class Feed extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.update = null;
+    this.frames = frames(null);
     this.listeners = new Set();
     ctx.blockConcurrencyWhile(async () => {
       this.update = await ctx.storage.get("latest");
+      this.frames = frames(this.update);
     });
   }
 
@@ -58,6 +72,7 @@ export class Feed extends DurableObject {
       const update = { status: payload.status, games, received: Date.now() };
       await this.ctx.storage.put("latest", update);
       this.update = update;
+      this.frames = frames(update);
       for (const notify of this.listeners) notify();
       return new Response(null, { status: 204 });
     }
@@ -71,23 +86,21 @@ export class Feed extends DurableObject {
     const wake = () => resume?.();
     return new Response(new ReadableStream({
       pull: async (controller) => {
-        const update = this.update;
-        const stale = !update || Date.now() - update.received >= PUBLISH_TIMEOUT;
-        const status = event("status", stale ? paused : update.status);
+        const current = this.frames;
+        const stale = !current.status || Date.now() - current.received >= PUBLISH_TIMEOUT;
+        const status = stale ? pausedFrame : current.status;
         let chunk = status === lastStatus ? "" : status;
         lastStatus = status;
-        for (const game of update?.games ?? []) {
-          const data = event("game", game);
-          if (lastGames.get(game.id) !== data) chunk += data;
-          lastGames.set(game.id, data);
+        for (const [id, data] of current.games) {
+          if (lastGames.get(id) !== data) chunk += data;
+          lastGames.set(id, data);
         }
-        const ids = (update?.games ?? []).map((game) => game.id);
-        const roster = event("games", ids);
-        if (roster !== lastRoster) {
-          chunk += roster;
-          lastRoster = roster;
+        if (current.roster !== lastRoster) {
+          chunk += current.roster;
+          lastRoster = current.roster;
+          const ids = new Set(current.games.map(([id]) => id));
           for (const id of lastGames.keys()) {
-            if (!ids.includes(id)) lastGames.delete(id);
+            if (!ids.has(id)) lastGames.delete(id);
           }
         }
         if (!chunk) {

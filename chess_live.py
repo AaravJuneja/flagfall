@@ -58,10 +58,12 @@ def snapshot(game):
         color = chess.COLOR_NAMES[board.turn]
         if (clock := node.clock()) is not None:
             clocks[color] = clock
-        last_move = board.variation_san([node.move])
+        number, white = board.fullmove_number, board.turn == chess.WHITE
+        moves.append(board.san_and_push(node.move))
         last_move_uci = node.move.uci()
-        moves.append(board.san(node.move))
-        board.push(node.move)
+    if moves:
+        # Matches board.variation_san() for the final move without a second SAN pass.
+        last_move = f"{number}. {moves[-1]}" if white else f"{number}...{moves[-1]}"
 
     headers = game.headers
     game_id = headers.get("GameURL") or "/".join(

@@ -75,8 +75,10 @@ function ago(ms) {
   return `${Math.floor(m / 60)} h ${m % 60} min ago`;
 }
 
+const timeFormat = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
 function clockTime(date) {
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  return timeFormat.format(date);
 }
 
 function displayEval(text) {
@@ -220,12 +222,19 @@ function renderBoard(game) {
 
   for (const node of $("board").querySelectorAll(".sq")) {
     const square = node.dataset.square;
-    const ch = squares.get(square);
-    node.querySelector(".pc")?.remove();
-    if (ch) node.append(pieceSvg(ch));
-    if (moved.has(square)) node.dataset.mark = "move";
-    else delete node.dataset.mark;
-    node.dataset.check = String(Boolean(checkedKing && ch === checkedKing));
+    const ch = squares.get(square) ?? "";
+    if (node.dataset.piece !== ch) {
+      node.querySelector(".pc")?.remove();
+      if (ch) node.append(pieceSvg(ch));
+      node.dataset.piece = ch;
+    }
+    if (moved.has(square)) {
+      if (node.dataset.mark !== "move") node.dataset.mark = "move";
+    } else if (node.dataset.mark) {
+      delete node.dataset.mark;
+    }
+    const check = String(Boolean(checkedKing && ch === checkedKing));
+    if (node.dataset.check !== check) node.dataset.check = check;
   }
 
   const board = $("board");
@@ -321,7 +330,7 @@ function renderEval(game) {
   const top = game?.lines?.[0];
   $("evalbar-white").parentElement.dataset.unknown = String(browseMode && !top);
   const share = top ? whiteShare(top.eval) : 0.5;
-  $("evalbar-white").style.height = `${(share * 100).toFixed(1)}%`;
+  $("evalbar-white").style.transform = `scaleY(${share.toFixed(3)})`;
 }
 
 const EMPTY_LINES_TEXT = {
@@ -448,29 +457,31 @@ function renderMoves(game, switched) {
   if (switched || nearEnd) list.scrollTop = list.scrollHeight;
 }
 
+let freshnessKey = null;
+
 function renderFreshness() {
   const game = state.games.get(state.selectedId);
   const node = $("freshness");
   if (!game) {
-    node.textContent = browseMode ? state.context.round ?? "" : "Games appear here as soon as the broadcast sends one.";
+    const text = browseMode ? state.context.round ?? "" : "Games appear here as soon as the broadcast sends one.";
+    freshnessKey = null;
+    if (node.textContent !== text || node.childElementCount) node.textContent = text;
     return;
   }
   const received = new Date(game.received_at);
   const count = game.moves?.length ?? 0;
   const paused = state.link === "lost" || state.status.state === "reconnecting";
-  node.replaceChildren();
-  if (game.result !== "*") node.append(`${RESULT_TEXT[game.result] ?? game.result}. `);
-  if (count) {
-    const san = game.last_move ?? game.moves[count - 1];
-    node.append(
-      "Last move ",
-      el("span", { class: "last-move", text: san }),
-      ". ",
-    );
-  }
-  if (!Number.isNaN(received.getTime())) {
-    node.append(`${browseMode ? "Checked" : "Updated"} ${ago(Date.now() - received.getTime())}, at ${clockTime(received)}.`);
-  }
+  const result = game.result !== "*" ? `${RESULT_TEXT[game.result] ?? game.result}. ` : "";
+  const san = count ? game.last_move ?? game.moves[count - 1] : null;
+  const updated = Number.isNaN(received.getTime()) ? "" :
+    `${browseMode ? "Checked" : "Updated"} ${ago(Date.now() - received.getTime())}, at ${clockTime(received)}.`;
+  // This runs every second; skip the DOM when the visible text is unchanged.
+  const key = JSON.stringify([result, san, updated, paused]);
+  if (key === freshnessKey) return;
+  freshnessKey = key;
+  node.replaceChildren(result);
+  if (san) node.append("Last move ", el("span", { class: "last-move", text: san }), ". ");
+  node.append(updated);
   if (paused) node.append(" ", el("span", { class: "alert", text: "Updates paused until the connection recovers." }));
 }
 

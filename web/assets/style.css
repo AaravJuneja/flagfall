@@ -394,18 +394,20 @@ ul {
   background: var(--bar-black);
 }
 
+/* Scaling instead of resizing keeps the eval animation off the layout path. */
 .evalbar-white {
   position: absolute;
-  inset: auto 0 0;
-  height: 50%;
+  inset: 0;
   background: var(--piece-white);
-  transition: height 600ms var(--ease);
+  transform: scaleY(0.5);
+  transform-origin: bottom;
+  transition: transform 600ms var(--ease);
 }
 
 .evalbar[data-unknown="true"] { opacity: 0.34; }
 
 .board-wrap[data-flipped="true"] .evalbar-white {
-  inset: 0 0 auto;
+  transform-origin: top;
 }
 
 .player,

@@ -10,6 +10,11 @@ class AnalysisCache:
         self.enabled = True
         self.connection = sqlite3.connect(path)
         try:
+            # Checkpoints are written once per depth on the event loop. WAL without a sync per
+            # commit keeps each write well under a millisecond; a power cut can only lose the
+            # newest checkpoints, never corrupt older ones.
+            self.connection.execute("PRAGMA journal_mode = WAL")
+            self.connection.execute("PRAGMA synchronous = NORMAL")
             self.connection.execute("""
                 CREATE TABLE IF NOT EXISTS analysis (
                     position TEXT PRIMARY KEY,
