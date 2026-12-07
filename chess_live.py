@@ -13,6 +13,7 @@ from pathlib import Path
 import aiohttp
 import chess.engine
 import chess.pgn
+import psutil
 
 from viewer import Viewer, serve
 
@@ -21,6 +22,8 @@ WORLD_CHAMPIONSHIP = "qfkdt8mn"
 DEFAULT_ENGINE = Path(__file__).resolve().parent / ".engine" / "stockfish"
 PGN_OPTIONS = {"clocks": "true", "comments": "false"}
 PGN_SEPARATOR = b"\n\n\n"
+MIB = 1024 * 1024
+HASH_MEMORY_SHARE = 8  # Use one eighth of total memory for hash by default.
 
 
 def diagnostic(message):
@@ -65,6 +68,9 @@ def snapshot(game):
         "round": headers["Round"],
         "white": headers["White"],
         "black": headers["Black"],
+        "ratings": {color: headers.get(f"{color.title()}Elo") for color in ("white", "black")},
+        "titles": {color: headers.get(f"{color.title()}Title") for color in ("white", "black")},
+        "opening": headers.get("Opening"),
         "result": headers["Result"],
         "fen": board.fen(),
         "last_move": last_move,
@@ -72,6 +78,7 @@ def snapshot(game):
         "moves": moves,
         "clocks": clocks,
         "lines": [],
+        "analysis_state": "paused",
         "received_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
@@ -94,15 +101,7 @@ def print_position(position):
     )
 
 
-async def analyse(engine, board, game_id, args):
-    if not board.legal_moves:
-        return []
-    searches = await asyncio.wait_for(
-        engine.analyse(
-            board, chess.engine.Limit(time=args.seconds), multipv=args.multipv, game=game_id
-        ),
-        timeout=args.seconds + 15,
-    )
+def format_lines(board, searches):
     lines = []
     for info in searches:
         if "score" not in info:
@@ -110,20 +109,45 @@ async def analyse(engine, board, game_id, args):
         score = info["score"].white()
         mate = score.mate()
         value = f"#{mate:+d}" if mate is not None else f"{score.score() / 100:+.2f}"
+        pv = info.get("pv", [])
         lines.append({
             "eval": value,
             "depth": info.get("depth"),
-            "pv": board.variation_san(info.get("pv", [])[:10]),
+            "move": board.san(pv[0]) if pv else None,
+            "pv": board.variation_san(pv[:10]),
         })
     return lines
+
+
+async def analyse(engine, board, game_id, args, publish):
+    count = min(args.multipv, board.legal_moves.count())
+    if not count:
+        publish([], "unavailable")
+        return
+    limit = chess.engine.Limit(time=args.seconds) if args.seconds is not None else None
+    search = await asyncio.wait_for(engine.analysis(board, limit, multipv=count, game=game_id), timeout=15)
+    last_report = float("-inf")
+    loop = asyncio.get_running_loop()
+    timeout = args.seconds + 15 if args.seconds is not None else None
+    with search:
+        async with asyncio.timeout(timeout):
+            async for info in search:
+                if limit is not None or info.get("multipv", 1) != count or "pv" not in info:
+                    continue
+                now = loop.time()
+                if now - last_report >= 1:
+                    publish(format_lines(board, search.multipv), "searching")
+                    last_report = now
+            publish(format_lines(board, search.multipv), "complete")
 
 
 def print_lines(position, lines):
     if lines:
         print(f"  Game {position['round']} after {position['last_move'] or 'the start'}:", flush=True)
-    for line in lines:
+    for rank, line in enumerate(lines, start=1):
+        rank_label = "Best" if rank == 1 else str(rank)
         depth = f" (depth {line['depth']})" if line["depth"] is not None else ""
-        print(f"    {line['eval']}{depth}  {line['pv']}", flush=True)
+        print(f"    {rank_label:>4}  {line['eval']}{depth}  {line['pv']}", flush=True)
 
 
 async def pgn_frames(response):
@@ -190,10 +214,23 @@ async def live_frames(client, path, viewer):
 
 async def watch(client, path, engine, args, viewer):
     latest = {}
-    pending = {}
-    ready = asyncio.Event()
+    active_id = None
+    active_search = None
 
-    async def receive():
+    async def search_position(board, game_id, move_history):
+        def publish(lines, state):
+            history, current = latest[game_id]
+            if active_id != game_id or history != move_history:
+                return
+            updated = {**current, "lines": lines, "analysis_state": state}
+            latest[game_id] = (history, updated)
+            viewer.set_game(updated)
+            if lines != current["lines"]:
+                print_lines(updated, lines)
+
+        await analyse(engine, board, game_id, args, publish)
+
+    async with asyncio.TaskGroup() as tasks:
         async for frame in live_frames(client, path, viewer):
             for game in parse_games(frame):
                 board, position = snapshot(game)
@@ -201,38 +238,43 @@ async def watch(client, path, engine, args, viewer):
                 move_history = (board.root().fen(), tuple(position["moves"]))
                 previous_history, previous = latest.get(game_id, (None, None))
                 if previous_history == move_history:
-                    if all(previous[key] == position[key] for key in ("result", "clocks")):
+                    if all(previous[key] == position[key] for key in (
+                        "result", "clocks", "opening", "ratings", "titles"
+                    )):
                         continue
                     position["lines"] = previous["lines"]
+                    position["analysis_state"] = previous["analysis_state"]
                 else:
-                    pending[game_id] = (board, move_history)
-                    ready.set()
+                    if active_search is not None and not active_search.done():
+                        active_search.cancel()
+                        if active_id != game_id:
+                            old_history, old_position = latest[active_id]
+                            paused = {**old_position, "analysis_state": "paused"}
+                            latest[active_id] = (old_history, paused)
+                            viewer.set_game(paused)
+                    active_id = game_id
+                    position["analysis_state"] = "searching"
+                    active_search = tasks.create_task(search_position(board, game_id, move_history))
                 latest[game_id] = (move_history, position)
                 viewer.set_game(position)
                 print_position(position)
 
-    async def analyse_pending():
-        while True:
-            await ready.wait()
-            game_id = next(iter(pending))
-            board, move_history = pending.pop(game_id)
-            if not pending:
-                ready.clear()
-            lines = await analyse(engine, board, game_id, args)
-            current_history, position = latest[game_id]
-            if current_history == move_history:
-                position = {**position, "lines": lines}
-                latest[game_id] = (move_history, position)
-                viewer.set_game(position)
-                print_lines(position, lines)
 
-    tasks = [asyncio.create_task(receive()), asyncio.create_task(analyse_pending())]
-    try:
-        await asyncio.gather(*tasks)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+async def analyse_snapshot(viewer, engine, games, args):
+    positions = [snapshot(game) for game in games]
+    for _, position in positions:
+        viewer.set_game(position)
+        print_position(position)
+    if args.seconds is None:
+        positions = positions[-1:]
+    for board, position in positions:
+        viewer.set_game({**position, "analysis_state": "searching"})
+
+        def publish(lines, state, position=position):
+            viewer.set_game({**position, "lines": lines, "analysis_state": state})
+            print_lines(position, lines)
+
+        await analyse(engine, board, position["id"], args, publish)
 
 
 async def resolve_round(client, event_id, selection):
@@ -251,6 +293,39 @@ async def resolve_round(client, event_id, selection):
     raise ValueError("No matching round. Pass its 8-character Lichess round ID.")
 
 
+def resource_limits():
+    try:
+        cpus = len(psutil.Process().cpu_affinity())
+    except (AttributeError, NotImplementedError, psutil.Error):
+        cpus = os.cpu_count() or 1
+    memory = psutil.virtual_memory().total
+
+    # A cgroup can cap the process below the resources reported for the host.
+    root = Path("/sys/fs/cgroup")
+    try:
+        memberships = Path("/proc/self/cgroup").read_text().splitlines()
+    except OSError:
+        return cpus, memory
+    relative = next((line[3:].lstrip("/") for line in memberships if line.startswith("0::")), "")
+    scope = root / relative
+    for directory in (scope, *scope.parents):
+        if not directory.is_relative_to(root):
+            break
+        try:
+            quota, period = (directory / "cpu.max").read_text().split()
+            if quota != "max":
+                cpus = min(cpus, math.ceil(int(quota) / int(period)))
+        except OSError:
+            pass
+        try:
+            limit = (directory / "memory.max").read_text().strip()
+            if limit != "max":
+                memory = min(memory, int(limit))
+        except OSError:
+            pass
+    return cpus, memory
+
+
 async def run(args):
     viewer = Viewer()
     try:
@@ -258,13 +333,16 @@ async def run(args):
     except FileNotFoundError:
         raise ValueError("Stockfish not found. Run `sh scripts/install-stockfish.sh` or pass --engine.") from None
     try:
-        options = {"Threads": args.threads, "Hash": args.hash}
+        cpus, memory = resource_limits()
+        threads = args.threads or max(1, min(cpus, engine.options["Threads"].max))
+        hash_mib = args.hash or max(1, min(memory // (HASH_MEMORY_SHARE * MIB), engine.options["Hash"].max))
+        options = {"Threads": threads, "Hash": hash_mib}
         if args.syzygy:
             if not args.syzygy.is_dir():
                 raise ValueError("--syzygy must point to a directory of Syzygy tablebases")
             options["SyzygyPath"] = str(args.syzygy)
         await asyncio.wait_for(engine.configure(options), timeout=10)
-        diagnostic(f"Flagfall | {engine.id.get('name', 'UCI engine')} | {args.threads} threads | {args.hash} MiB hash")
+        diagnostic(f"Flagfall | {engine.id.get('name', 'UCI engine')} | {threads} threads | {hash_mib} MiB hash")
 
         async with AsyncExitStack() as stack:
             if args.serve:
@@ -302,13 +380,7 @@ async def run(args):
                 message = "No games have been published for this snapshot yet."
                 viewer.set_status("offline", message)
                 diagnostic(message)
-            for game in games:
-                board, position = snapshot(game)
-                viewer.set_game(position)
-                print_position(position)
-                lines = await analyse(engine, board, position["id"], args)
-                viewer.set_game({**position, "lines": lines})
-                print_lines(position, lines)
+            await analyse_snapshot(viewer, engine, games, args)
             if args.serve:
                 await asyncio.Event().wait()
     finally:
@@ -334,15 +406,15 @@ def main():
     parser.add_argument("--event", default=WORLD_CHAMPIONSHIP, help="Lichess tournament ID (default: 2026 World Championship)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--round", help="Lichess round ID or World Championship game number")
-    source.add_argument("--pgn", type=Path, help="analyse the final position of each game in a local PGN")
+    source.add_argument("--pgn", type=Path, help="analyse game positions from a local PGN")
     parser.add_argument("--once", action="store_true", help="fetch a single PGN snapshot instead of streaming")
     parser.add_argument("--serve", action="store_true", help="also show the feed in a local browser")
     parser.add_argument("--port", type=positive_int, default=8765, help="browser viewer port (default: 8765)")
-    parser.add_argument("--engine", type=Path, default=DEFAULT_ENGINE, help="path to a native UCI engine")
-    parser.add_argument("--threads", type=positive_int, default=min(6, os.cpu_count() or 1))
-    parser.add_argument("--hash", type=positive_int, default=512, help="Stockfish hash size in MiB")
-    parser.add_argument("--seconds", type=positive_seconds, default=4.0, help="search seconds per position")
-    parser.add_argument("--multipv", type=positive_int, default=1, help="number of candidate lines")
+    parser.add_argument("--engine", type=Path, default=DEFAULT_ENGINE, help="path to native Stockfish")
+    parser.add_argument("--threads", type=positive_int, help="engine threads (default: available CPUs)")
+    parser.add_argument("--hash", type=positive_int, help="hash in MiB (default: one eighth of available total RAM)")
+    parser.add_argument("--seconds", type=positive_seconds, help="limit search time per position (default: continuous)")
+    parser.add_argument("--multipv", type=positive_int, default=3, help="number of candidate lines (default: 3)")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
     args = parser.parse_args()
     args.engine = args.engine.expanduser().resolve()
@@ -352,14 +424,17 @@ def main():
         parser.error("--round must be an 8-character Lichess ID or a game number")
     if args.port > 65535:
         parser.error("--port must be at most 65535")
+    exit_code = 0
     try:
-        asyncio.run(run(args))
+        try:
+            asyncio.run(run(args))
+        except* (ValueError, OSError, aiohttp.ClientError, chess.engine.EngineError, TimeoutError) as errors:
+            for error in errors.exceptions:
+                diagnostic(str(error) or "Operation timed out")
+            exit_code = 1
     except KeyboardInterrupt:
         return 0
-    except (ValueError, OSError, aiohttp.ClientError, chess.engine.EngineError, TimeoutError) as error:
-        diagnostic(str(error) or "Operation timed out")
-        return 1
-    return 0
+    return exit_code
 
 
 if __name__ == "__main__":
