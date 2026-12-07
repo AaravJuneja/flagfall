@@ -76,19 +76,19 @@ Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates th
 
 Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship.
 
-These games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. Standard positions with seven or fewer pieces and no castling rights use the exact result from the [Lichess tablebase](https://lichess.org/api#tag/tablebase). For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Ordinary online games can be analysed once they finish.
+Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Ordinary online games can be analysed once they finish.
 
 ### Remote analysis
 
-While `chess` is publishing, Flagfall shows its live analysis and prefers its saved best move in replay. If the engine has no saved line for a reviewed position, or the publisher has stopped, the browser uses the deepest match from these sources:
+While `chess` is publishing a game, Flagfall shows its live analysis and prefers its saved best move in replay. For positions without active local analysis, Flagfall uses the deepest matching line available. It compares these sources for the championship and any other game Sesse covers:
 
-- [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live analysis of the match on a 64-core server, including its saved analysis of earlier positions. The Worker relays it at `/sesse` and caches it at the edge for 15 seconds (10 minutes for earlier positions), so the number of viewers doesn't add load. Flagfall uses it only when Sesse's position matches the board.
+- [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live and archived analysis of selected games. Flagfall checks the players, game history, and position. The Worker relays it at `/sesse` and caches it at the edge for 15 seconds (10 minutes for archive hits).
 - Lichess cloud, checking both its one-line and three-line entries, which can differ in depth.
-- The Lichess tablebase, whose exact result takes priority in endgames it covers.
+- The [Lichess tablebase](https://lichess.org/api#tag/tablebase). Flagfall checks eligible endgames with up to eight pieces in standard chess and Chess960, and up to six in Atomic and Antichess. Only a proven result takes priority.
 - The last lines and saved evaluations from your local engine.
 - Stockfish Online at depth 15, requested automatically when nothing else reaches that depth.
 
-In replay, an exact tablebase result takes priority even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. When the publisher is offline, the live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
+An exact tablebase result takes priority on the live board and in replay, even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. When the publisher is offline, the live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
 
 ## Deploying
 

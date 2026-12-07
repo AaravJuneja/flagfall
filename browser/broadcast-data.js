@@ -107,7 +107,7 @@ class Provider {
 const lichess = new Provider(LICHESS);
 const stockfish = new Provider(STOCKFISH_ONLINE);
 const tablebase = new Provider(TABLEBASE);
-// Flagfall's Worker relays Sesse's championship analysis from the same origin.
+// Flagfall's Worker relays Sesse's analysis from the same origin.
 const sesse = new Provider("");
 
 export async function directory(page = 1) {
@@ -158,9 +158,10 @@ function snapshot({ headers, moves }, receivedAt, publicGameId, urlIds) {
   const variant = /960|fischer|^wild\//i.test(name) ? "chess960" : lichessVariant(pos.rules);
   const url = headers.get("GameURL");
   return {
-    // The championship publisher keys games by their full URL.
     id: publicGameId ?? (urlIds ? url : url?.split("/").at(-1)) ??
       [headers.get("Round"), headers.get("White"), headers.get("Black")].join("/"),
+    publisher_id: url ?? (publicGameId ? `${LICHESS}/${publicGameId}` :
+      ["Event", "Round", "White", "Black"].map((key) => headers.get(key) ?? "?").join("/")),
     event: headers.get("BroadcastName") ?? headers.get("Event"),
     round: headers.get("Round"),
     white: headers.get("White"),
@@ -312,44 +313,88 @@ function sanLine(pos, sans, evaluation, depth, moveLimit) {
 }
 
 // Sesse reports White's view: M/m are mates for White/Black, T/t tablebase wins, d a tablebase draw.
-function sesseEval([kind, value] = []) {
+function sesseEval(score) {
+  const [kind, raw] = score ?? [];
+  const value = raw == null ? NaN : Number(raw);
   if (kind === "cp" && Number.isFinite(value)) return scoreText(undefined, value);
   if ((kind === "M" || kind === "m") && Number.isFinite(value)) return `#${kind === "M" ? "+" : "-"}${value}`;
   if (kind === "T" || kind === "t") return kind === "T" ? "TB 1-0" : "TB 0-1";
   return kind === "d" ? "0.00" : null;
 }
 
-function sesseRank([kind, value] = []) {
+function sesseRank(score) {
+  const [kind, value] = score ?? [];
   const scale = { M: 1e6, T: 1e5, m: -1e6, t: -1e5 }[kind];
   if (scale) return scale - Math.sign(scale) * value;
   return kind === "cp" ? value : 0;
 }
 
-const samePosition = (a, b) => a?.split(" ", 4).join(" ") === b?.split(" ", 4).join(" ");
+function playerMatches(a, b) {
+  // Broadcasts may list the full name, surname first, or just the surname.
+  const words = (name) => String(name ?? "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const [short, long] = [words(a), words(b)].sort((left, right) => left.length - right.length);
+  return short.length > 0 && short.every((word) => long.includes(word));
+}
 
-async function sesseAnalysis(pos, game, signal) {
-  let data;
-  try {
-    data = await sesse.request("/sesse", { ttl: 15_000, signal });
-    if (!samePosition(data.fen, game.fen)) {
-      // Sesse keeps its analysis of earlier positions under the move number and FEN.
-      const query = new URLSearchParams({ ply: game.moves?.length ?? 0, fen: game.fen });
-      data = await sesse.request(`/sesse?${query}`, { ttl: 600_000, signal });
-    }
-  } catch (error) {
-    // The local viewer has no relay, and Sesse has no file for unanalysed positions.
-    if (error.status === 404) return null;
-    throw error;
-  }
-  if (!samePosition(data.fen, game.fen)) return null;
+const samePlayers = (a, b) => playerMatches(a.white, b.white) && playerMatches(a.black, b.black);
+const normalFen = (fen, variant) => parseFen(fen).chain((setup) => setupPosition(lichessRules(variant), setup))
+  .unwrap((pos) => makeFen(pos.toSetup()), () => null);
+const normalSan = (san) => san.replace(/0/g, "O").replace(/[+#]$/, "");
+
+function sameSesseGame(data, game) {
+  if (!data || !Array.isArray(data.moves) || !samePlayers(data, game)) return false;
+  // Sesse can flag an orthodox game as Chess960. The starting board and legal position determine the match.
+  if (normalFen(data.starting_fen ?? INITIAL_FEN, game.variant) !== (game.starting_fen ?? INITIAL_FEN)) return false;
+  const count = Math.min(data.moves.length, game.moves.length);
+  return data.moves.slice(0, count).every((san, ply) => typeof san === "string" && normalSan(san) === normalSan(game.moves[ply]));
+}
+
+function sesseLine(pos, game, data) {
+  if (data.moves.length !== game.moves.length || typeof data.fen !== "string" ||
+      normalFen(data.fen, game.variant) !== makeFen(pos.toSetup())) return null;
   const best = sanLine(pos, data.pv, sesseEval(data.score), data.depth);
   if (!best) return null;
   const side = pos.turn === "white" ? 1 : -1;
-  const alternatives = data.lines
+  const alternatives = [...data.lines]
     .sort((a, b) => side * (sesseRank(b.score) - sesseRank(a.score)))
     .map((line) => sanLine(pos, line.pv, sesseEval(line.score), line.depth, ALTERNATIVE_PLIES))
     .filter(Boolean);
   return { provider: "Sesse", best, alternatives };
+}
+
+async function sesseLookup(path, ttl, signal) {
+  try {
+    return await sesse.request(path, { ttl, signal });
+  } catch {
+    // Missing archives and relay failures should not block other providers.
+    signal.throwIfAborted();
+    return null;
+  }
+}
+
+async function sesseArchive(game, signal) {
+  const lookup = (fen) => sesseLookup(`/sesse?${new URLSearchParams({ ply: game.moves.length, fen })}`, 600_000, signal);
+  const result = await lookup(game.fen);
+  if (result) return result;
+  // Some archives include the en passant square after every double pawn move, even if no capture is legal.
+  const doublePush = /^([a-h])([27])\1[45]$/.exec(game.last_move_uci ?? "");
+  if (!doublePush || !/^[a-h][45]$/.test(game.moves.at(-1) ?? "")) return null;
+  const fields = game.fen.split(" ");
+  if (fields[3] !== "-") return null;
+  fields[3] = doublePush[1] + (doublePush[2] === "2" ? "3" : "6");
+  return lookup(fields.join(" "));
+}
+
+async function sesseAnalysis(pos, game, signal) {
+  if (!["standard", "chess960"].includes(game.variant)) return null;
+  const main = await sesseLookup("/sesse", 15_000, signal);
+  const boardPaths = (main?.boards ?? []).filter((board) => samePlayers(board, game)).map(({ path }) => path);
+  const others = await Promise.all(boardPaths.map((path) => sesseLookup(`/sesse?${new URLSearchParams({ board: path })}`, 15_000, signal)));
+  const live = [main, ...others].filter((data) => sameSesseGame(data, game));
+  const archive = await sesseArchive(game, signal);
+  const reports = sameSesseGame(archive, game) ? [...live, archive] : live;
+  const lines = reports.map((data) => sesseLine(pos, game, data)).filter(Boolean);
+  return live.length || lines.length ? lines : null;
 }
 
 async function cloudAnalysis(pos, game, multiPv, signal) {
@@ -370,21 +415,35 @@ async function cloudAnalysis(pos, game, multiPv, signal) {
 }
 
 const TB_OUTCOME = {
-  win: 1, "syzygy-win": 1, "maybe-win": 1, loss: -1, "syzygy-loss": -1, "maybe-loss": -1,
-  draw: 0, "cursed-win": 0, "blessed-loss": 0,
+  win: 1, loss: -1, draw: 0, "cursed-win": 0, "blessed-loss": 0,
 };
+const TB_VARIANTS = { standard: ["standard", 8], chess960: ["standard", 8], atomic: ["atomic", 6], antichess: ["antichess", 6] };
 
-// Lichess's tablebase covers standard positions with up to seven pieces and no castling rights.
+export function mayHaveTablebase(game) {
+  const [board, , castling] = game.fen.split(" ", 4);
+  const limit = TB_VARIANTS[game.variant ?? "standard"]?.[1] ?? 0;
+  return castling === "-" && board.replace(/[^a-z]/gi, "").length <= limit;
+}
+
 async function tablebaseAnalysis(pos, game, signal) {
-  if (game.variant !== "standard" || pos.board.occupied.size() > 7 || !pos.castles.castlingRights.isEmpty()) return null;
-  const data = await tablebase.request(`/standard?${new URLSearchParams({ fen: game.fen })}`, { signal });
-  if (TB_OUTCOME[data.category] === undefined) return null;
+  if (!mayHaveTablebase(game)) return null;
+  const [path] = TB_VARIANTS[game.variant ?? "standard"];
+  let data;
+  try {
+    data = await tablebase.request(`/${path}?${new URLSearchParams({ fen: game.fen })}`, { signal });
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+  // Ambiguous categories do not prove the result under the game's move-count rule.
+  const bestOutcome = TB_OUTCOME[data.category];
+  if (bestOutcome === undefined) return null;
   const lines = [];
   for (const entry of data.moves) {
     // Each move's category is from the opponent's side after the move.
     const outcome = -TB_OUTCOME[entry.category];
     const move = parseUci(entry.uci);
-    if (Number.isNaN(outcome) || !move || !pos.isLegal(move)) continue;
+    if (Number.isNaN(outcome) || (!lines.length && outcome !== bestOutcome) || !move || !pos.isLegal(move)) continue;
     const white = (pos.turn === "white") === (outcome > 0);
     const evaluation = outcome === 0 ? "0.00" : Number.isFinite(entry.dtm)
       ? `#${white ? "+" : "-"}${Math.ceil((Math.abs(entry.dtm) + 1) / 2)}`
@@ -428,13 +487,13 @@ const analyses = new Map();
 let nextAnalysis = 0;
 
 export function analysisKey(game) {
-  return `${game.variant} ${game.fen}`;
+  return JSON.stringify([game.variant ?? "standard", game.fen, game.moves]);
 }
 
 function analysisCacheKey(game) {
-  // A result combined with native lines depends on those lines and whether they have priority.
-  const position = analysisKey(game);
-  return game.local_lines?.length ? JSON.stringify([position, game.prefer_local === true, game.local_lines]) : position;
+  if (game.published_analysis) return `tablebase ${game.variant} ${game.fen}`;
+  // Sesse and native results depend on the game, not just the board position.
+  return JSON.stringify([game.id, analysisKey(game), game.local_lines, game.prefer_local === true]);
 }
 
 export function cachedAnalysis(game) {
@@ -446,25 +505,34 @@ export function analysisDelay() {
   return Math.max(0, nextAnalysis - Date.now());
 }
 
-// `fallback` asks Stockfish Online for one line. `deep` checks every free source, including Sesse
-// and Flagfall's own saved lines, and falls back to Stockfish Online automatically.
-export async function evaluate(game, signal, { fallback = false, deep = false } = {}) {
+// The championship and other games covered by Sesse use both cloud searches and automatic fallback.
+export async function evaluate(game, signal, { fallback = false, championship = false } = {}) {
   const cached = cachedAnalysis(game);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
   signal.throwIfAborted();
   nextAnalysis = Date.now() + ANALYSIS_INTERVAL;
 
   const pos = parseFen(game.fen).chain((setup) => setupPosition(lichessRules(game.variant), setup)).unwrap();
+  if (game.published_analysis) {
+    const exact = await tablebaseAnalysis(pos, game, signal);
+    const result = exact ? { state: "cloud_complete", ...combine([exact]) } : { state: "cloud_missing", lines: [] };
+    signal.throwIfAborted();
+    analyses.set(analysisCacheKey(game), result);
+    return result;
+  }
+  const coverage = fallback ? null : sesseAnalysis(pos, game, signal);
   const sources = fallback ? [onlineAnalysis(pos, game, signal)] : [
     tablebaseAnalysis(pos, game, signal),
     cloudAnalysis(pos, game, 3, signal),
-    ...(deep ? [cloudAnalysis(pos, game, 1, signal), sesseAnalysis(pos, game, signal)] : []),
+    ...(championship ? [cloudAnalysis(pos, game, 1, signal)] : []),
   ];
-  const settled = await Promise.allSettled(sources);
+  const [settled, coverageResult] = await Promise.all([Promise.allSettled(sources), coverage]);
+  const deep = !fallback && (championship || coverageResult !== null);
+  if (deep && !championship) settled.push(...await Promise.allSettled([cloudAnalysis(pos, game, 1, signal)]));
   signal.throwIfAborted();
-  const found = settled.map((entry) => entry.status === "fulfilled" && entry.value).filter(Boolean);
+  const found = [...(coverageResult ?? []), ...settled.map((entry) => entry.status === "fulfilled" && entry.value).filter(Boolean)];
   const local = (game.local_lines ?? []).filter((line) => line?.move && line.eval);
-  const native = deep && local.length ? { provider: "Flagfall Stockfish", best: local[0], alternatives: local.slice(1) } : null;
+  const native = !fallback && local.length ? { provider: "Flagfall Stockfish", best: local[0], alternatives: local.slice(1) } : null;
   const preferred = game.prefer_local ? native : null;
   if (native) found.push(native);
   const failures = settled.filter((entry) => entry.status === "rejected").map((entry) => entry.reason);

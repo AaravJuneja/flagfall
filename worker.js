@@ -30,21 +30,42 @@ export default {
 };
 
 const SESSE = "https://analysis.sesse.net";
+const SESSE_MAIN = "/analysis.pl";
+const SESSE_FEED = /^\/(?:[\w-]+\/)*[\w-]+\.(?:pl|json)$/;
 const FEN = /^[1-8pnbrqkPNBRQK/]{15,71} [wb] (?:-|[KQkqA-Ha-h]{1,4}) (?:-|[a-h][36]) \d{1,3} \d{1,4}$/;
 
-// Sesse's live analysis is shared by every viewer, so cache it at the edge
-// and pass on only the fields the browser reads.
 async function sesse(url, ctx) {
   const ply = url.searchParams.get("ply");
   const fen = url.searchParams.get("fen");
-  let path = "/analysis.pl";
-  let ttl = 15;
+  const board = url.searchParams.get("board");
+  if (board !== null && !SESSE_FEED.test(board)) return new Response(null, { status: 400 });
   if (ply !== null || fen !== null) {
-    if (!/^\d{1,4}$/.test(ply ?? "") || !FEN.test(fen ?? "")) return new Response(null, { status: 400 });
-    path = `/history/move${Number(ply)}-${fen.replaceAll(" ", "_").replaceAll("/", "-")}.json`;
-    ttl = 600;
+    if (board !== null || !/^\d{1,4}$/.test(ply ?? "") || !FEN.test(fen ?? "")) return new Response(null, { status: 400 });
+    const path = `/history/move${Number(ply)}-${fen.replaceAll(" ", "_").replaceAll("/", "-")}.json`;
+    return sesseReport(path, 600, url.origin, ctx);
   }
-  const key = new Request(`${url.origin}/sesse-cache${path}`);
+  const main = await sesseReport(SESSE_MAIN, 15, url.origin, ctx);
+  if (!main.ok || board === null) return main;
+  // A secondary feed must be advertised by Sesse's main feed.
+  const { boards } = await main.json();
+  if (!boards.some(({ path }) => path === board)) return new Response(null, { status: 404 });
+  return sesseReport(board, 15, url.origin, ctx);
+}
+
+function sesseBoards(games) {
+  return (Array.isArray(games) ? games : []).flatMap((game) => {
+    const { url, name } = game ?? {};
+    const resource = typeof url === "string" && URL.parse(url, SESSE);
+    const [white, black] = typeof name === "string" ? name.split("–") : [];
+    if (resource?.origin !== SESSE || resource.search || resource.hash || !white || !black ||
+        resource.pathname === SESSE_MAIN || !SESSE_FEED.test(resource.pathname)) return [];
+    return [{ path: resource.pathname, white, black }];
+  });
+}
+
+// Cache the shared feeds at the edge and relay only what the viewer uses.
+async function sesseReport(path, ttl, origin, ctx) {
+  const key = new Request(`${origin}/sesse-cache/v2${path}`);
   const cached = await caches.default.match(key);
   if (cached) return cached;
 
@@ -53,6 +74,7 @@ async function sesse(url, ctx) {
     upstream = await fetch(SESSE + path, {
       headers: { "User-Agent": "Flagfall (+https://github.com/AaravJuneja/flagfall)" },
       signal: AbortSignal.timeout(8_000),
+      redirect: "manual",
     });
   } catch {
     return new Response(null, { status: 502 });
@@ -61,6 +83,9 @@ async function sesse(url, ctx) {
   if (upstream.status === 404) {
     await upstream.body?.cancel();
     response = new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=60" } });
+  } else if (upstream.status === 429) {
+    await upstream.body?.cancel();
+    return new Response(null, { status: 429, headers: { "Retry-After": upstream.headers.get("Retry-After") ?? "60" } });
   } else if (upstream.ok) {
     let data;
     try {
@@ -70,6 +95,11 @@ async function sesse(url, ctx) {
     }
     const body = {
       fen: data.position?.fen ?? null,
+      starting_fen: data.position?.start_fen ?? null,
+      white: data.position?.player_w ?? null,
+      black: data.position?.player_b ?? null,
+      moves: data.position?.history ?? null,
+      boards: path === SESSE_MAIN ? sesseBoards(data.games) : [],
       depth: Number(data.depth) || null,
       score: data.score ?? null,
       pv: data.pv ?? [],

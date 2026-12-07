@@ -37,11 +37,14 @@ const state = {
   history: null,
 };
 const cloudEvals = new Map();
+const exactEvals = new Map();
+const exactKey = (game, fen = game.fen) => `${game.variant ?? "standard"} ${fen}`;
 let broadcastApi = null;
 // While the championship publisher is offline, the browser follows Lichess itself.
 // Games the relay still sends are kept aside for their saved evaluations.
 const mirror = { active: false, starting: false, retained: new Map() };
 const publisherOffline = () => mirror.active || state.status.state === "publisher_offline";
+const browsePublisher = { online: false, games: new Map() };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -197,9 +200,14 @@ const startsWhite = (game) => (game.starting_fen?.split(" ")[1] ?? "w") === "w";
 
 // The evaluation of the position after `ply` moves, if any source has one.
 function scoreAt(game, ply) {
+  const count = game.moves?.length ?? 0;
+  if (exactEvals.size && !(game.public_game && game.result === "*")) {
+    const fen = ply === count ? game.fen : historyFor(game)?.[ply]?.fen;
+    const exact = fen && exactEvals.get(exactKey(game, fen))?.lines[0];
+    if (exact && !(ply === count && game.terminal)) return { text: exact.eval, best: exact.move };
+  }
   const stored = game.evals?.[ply];
   if (stored) return { text: stored[0], best: stored[1] };
-  const count = game.moves?.length ?? 0;
   if (ply === count) {
     const top = game.lines?.[0];
     if (top?.eval) return { text: top.eval, best: top.move };
@@ -209,7 +217,7 @@ function scoreAt(game, ply) {
     }
   }
   const fen = historyFor(game)?.[ply]?.fen;
-  const cloud = fen && cloudEvals.get(`${game.variant ?? "standard"} ${fen}`);
+  const cloud = fen && cloudEvals.get(`${game.id} ${fen}`);
   if (cloud) return cloud;
   return ply === 0 && !game.starting_fen ? { text: "+0.15" } : null;
 }
@@ -846,13 +854,46 @@ function renderFreshness() {
   if (paused) node.append(" ", el("span", { class: "alert", text: "Updates paused until the connection recovers." }));
 }
 
+function savedLines(saved) {
+  return saved?.[1] ? [{ eval: saved[0], move: saved[1], depth: saved[2], pv: saved[1] }] : [];
+}
+
+function publishedLines(game, ply) {
+  if (!game || (game.public_game && game.result === "*")) return [];
+  const published = browsePublisher.games.get(game.publisher_id);
+  if (!published || published.starting_fen !== game.starting_fen || published.moves.length < ply ||
+      !game.moves.slice(0, ply).every((san, index) => san === published.moves[index])) return [];
+  return published.moves.length === ply ? published.lines ?? [] : savedLines(published.evals?.[ply]);
+}
+
+function withExact(game) {
+  if (!game || game.terminal || (game.public_game && game.result === "*")) return game;
+  const exact = exactEvals.get(exactKey(game));
+  if (!exact) return game;
+  const [best, ...alternatives] = exact.lines;
+  const engine = game.lines?.[0];
+  const lines = engine?.move === best.move && engine.pv?.length > best.pv.length ?
+    [{ ...best, pv: engine.pv }, ...alternatives] : exact.lines;
+  return { ...game, ...exact, lines, exact_analysis: true };
+}
+
 // The game as shown: the live position, or an earlier one while reviewing.
 function viewedGame() {
   const game = state.games.get(state.selectedId) ?? null;
   const entry = state.ply === null ? null : historyFor(game)?.[state.ply];
   if (!entry || state.ply >= game.moves.length || entry.fen !== state.review.fen) {
     leaveReview();
-    return game;
+    if (browseMode && game) {
+      const lines = publishedLines(game, game.moves.length);
+      if (lines.length && browsePublisher.online) {
+        return withExact({ ...game, lines, published_analysis: true, provider: "Flagfall Stockfish", analysis_state: "complete" });
+      }
+      if (lines.length) return withExact({ ...game, local_lines: lines });
+    }
+    if (game && !browseMode && !publisherOffline()) {
+      return withExact({ ...game, variant: game.variant ?? "standard", published_analysis: true });
+    }
+    return withExact(game);
   }
   // Each side's clock as it stood after its last move up to this point.
   const clocks = { white: null, black: null };
@@ -860,22 +901,28 @@ function viewedGame() {
     const clock = game.move_clocks?.[index];
     if (Number.isFinite(clock)) clocks[(index % 2 === 0) === startsWhite(game) ? "white" : "black"] = clock;
   }
-  return {
+  return withExact({
     ...game, ...state.review, reviewing: true, variant: game.variant ?? "standard", fen: entry.fen,
     last_move: entry.label, last_move_uci: entry.uci, moves: game.moves.slice(0, state.ply),
-    terminal: entry.terminal, clocks, masters: null, prefer_local: !browseMode && !publisherOffline(),
-  };
+    terminal: entry.terminal, clocks, masters: null, prefer_local: browseMode ? browsePublisher.online : !publisherOffline(),
+  });
 }
 
 function analyseReview(game, fen) {
-  const saved = game.evals?.[state.ply];
-  const line = saved?.[1] ? { eval: saved[0], move: saved[1], depth: saved[2], pv: saved[1] } : null;
+  const lines = browseMode ? publishedLines(game, state.ply) : savedLines(game.evals?.[state.ply]);
   state.review = {
-    fen, saved: line, lines: line ? [line] : [], local_lines: line ? [line] : [], analysis_state: "cloud_waiting",
-    provider: line ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
+    fen, lines, local_lines: lines, analysis_state: "cloud_waiting",
+    provider: lines.length ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
   };
   renderGame(false);
   broadcastApi.choose(viewedGame(), false, true);
+}
+
+function checkPublishedTablebase() {
+  const game = viewedGame();
+  // Keep the replay bundle lazy until the board is small enough for a tablebase.
+  if (!game?.published_analysis || game.terminal || game.fen.split(" ", 1)[0].replace(/[^a-z]/gi, "").length > 8) return;
+  loadBroadcasts().then((api) => api.choose(game)).catch(() => {});
 }
 
 function leaveReview() {
@@ -886,7 +933,10 @@ function leaveReview() {
   clearAnnotations();
   if (broadcastApi) {
     if ((browseMode || mirror.active) && state.selectedId) broadcastApi.choose(state.games.get(state.selectedId), false, true);
-    else broadcastApi.cancelAnalysis();
+    else {
+      broadcastApi.cancelAnalysis();
+      checkPublishedTablebase();
+    }
   }
 }
 
@@ -1039,6 +1089,7 @@ function select(id, { pinned }) {
   state.pinned = pinned;
   renderGames();
   renderGame(switched);
+  if (!browseMode && state.ply === null) checkPublishedTablebase();
 }
 
 /* Events */
@@ -1072,15 +1123,16 @@ function loadBroadcasts() {
     },
     setAnalysis(game, result) {
       const top = result.lines?.[0];
-      if (top) cloudEvals.set(`${game.variant ?? "standard"} ${game.fen}`, { text: top.eval, best: top.move });
+      if (top) cloudEvals.set(`${game.id} ${game.fen}`, { text: top.eval, best: top.move });
       const analysis = { analysis_state: result.state, analysis_message: result.message, lines: result.lines, provider: result.provider };
+      if (top && result.provider === "Lichess tablebase") exactEvals.set(exactKey(game), analysis);
+      if (game.published_analysis && !top) return;
       if (game.reviewing) {
         // Keep the saved local line when the cloud has nothing for this position.
-        const saved = state.review.saved;
-        Object.assign(state.review, analysis, !result.lines.length && saved ? { lines: [saved], provider: "Flagfall Stockfish" } : {});
-      } else {
-        const { reviewing, ...live } = { ...game, ...analysis };
-        state.games.set(game.id, live);
+        const saved = state.review.local_lines;
+        Object.assign(state.review, analysis, !result.lines.length && saved.length ? { lines: saved, provider: "Flagfall Stockfish" } : {});
+      } else if (!game.published_analysis) {
+        state.games.set(game.id, { ...state.games.get(game.id), ...analysis });
       }
       const view = viewedGame();
       renderEval(view);
@@ -1141,8 +1193,9 @@ function onGame(game) {
         previous?.opening !== game.opening) {
       renderGame(false);
     } else if (state.ply === null) {
-      renderEval(game);
-      renderLines(game);
+      const view = viewedGame();
+      renderEval(view);
+      renderLines(view);
       renderMoves(game, false);
       if (Boolean(previous?.masters) !== Boolean(game.masters)) renderMasters(game);
     } else {
@@ -1161,6 +1214,7 @@ function onGame(game) {
     if (previous && previous.result === "*" && game.result !== "*") {
       announce(`Game over. ${RESULT_TEXT[game.result] ?? game.result}.`);
     }
+    if (moved && state.ply === null) checkPublishedTablebase();
   }
   if (!previous || previous.result !== game.result) renderGames();
 }
@@ -1232,18 +1286,40 @@ function parse(event) {
 let source = null;
 let retryMs = 1000;
 
+function updateBrowsePublisher(update) {
+  const game = state.games.get(state.selectedId);
+  const ply = state.ply ?? game?.moves.length;
+  const before = publishedLines(game, ply);
+  const wasOnline = browsePublisher.online;
+  update();
+  const after = publishedLines(game, ply);
+  if ((!before.length && !after.length) || (wasOnline === browsePublisher.online && JSON.stringify(before) === JSON.stringify(after))) return;
+  const view = viewedGame();
+  if (view?.reviewing) analyseReview(game, view.fen);
+  else {
+    renderEval(view);
+    renderLines(view);
+    if (view) broadcastApi.choose(view, false, true);
+  }
+}
+
 function connect() {
   source = new EventSource("/events");
   source.addEventListener("open", () => {
-    state.link = "open";
     retryMs = 1000;
+    if (browseMode) return;
+    state.link = "open";
     renderLink();
   });
   source.addEventListener("status", (event) => {
     const status = parse(event);
     if (!status) return;
-    state.link = "open";
     const offline = status.state === "publisher_offline";
+    if (browseMode) {
+      updateBrowsePublisher(() => { browsePublisher.online = !offline; });
+      return;
+    }
+    state.link = "open";
     // The mirror reports its own status once it starts.
     if (offline && mirror.active) return;
     const changed = offline !== publisherOffline();
@@ -1258,6 +1334,10 @@ function connect() {
   source.addEventListener("game", (event) => {
     const game = parse(event);
     if (!game?.id) return;
+    if (browseMode) {
+      updateBrowsePublisher(() => browsePublisher.games.set(game.id, game));
+      return;
+    }
     if (mirror.active) mirror.retained.set(game.id, game);
     else onGame(game);
   });
@@ -1265,6 +1345,12 @@ function connect() {
     const roster = parse(event);
     if (!Array.isArray(roster) || mirror.active) return;
     const ids = new Set(roster);
+    if (browseMode) {
+      updateBrowsePublisher(() => {
+        for (const id of browsePublisher.games.keys()) if (!ids.has(id)) browsePublisher.games.delete(id);
+      });
+      return;
+    }
     let changed = false;
     for (const id of state.games.keys()) {
       if (!ids.has(id)) {
@@ -1277,9 +1363,12 @@ function connect() {
     else select(latestGameId(), { pinned: false });
   });
   source.addEventListener("error", () => {
-    state.link = "lost";
-    renderLink();
-    renderLines(viewedGame());
+    if (browseMode) updateBrowsePublisher(() => { browsePublisher.online = false; });
+    else {
+      state.link = "lost";
+      renderLink();
+      renderLines(viewedGame());
+    }
     if (source.readyState === EventSource.CLOSED) {
       source.close();
       setTimeout(connect, retryMs);
@@ -1463,4 +1552,4 @@ $("event-switch")?.addEventListener("click", () => {
 });
 
 if (browseMode) loadBroadcasts().then(({ openRoute }) => openRoute()).catch(showBrowseError);
-else connect();
+connect();
