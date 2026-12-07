@@ -1,5 +1,5 @@
 [project]
-name = "chess-broadcast-local"
+name = "flagfall"
 version = "0.1.0"
 description = "Live chess broadcast analysis with native Stockfish"
 requires-python = ">=3.11"

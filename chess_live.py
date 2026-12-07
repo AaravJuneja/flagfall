@@ -6,7 +6,7 @@ import os
 import re
 import sys
 from contextlib import AsyncExitStack
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -72,7 +72,7 @@ def snapshot(game):
         "moves": moves,
         "clocks": clocks,
         "lines": [],
-        "received_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "received_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
 
@@ -118,10 +118,12 @@ async def analyse(engine, board, game_id, args):
     return lines
 
 
-def print_lines(lines):
+def print_lines(position, lines):
+    if lines:
+        print(f"  Game {position['round']} after {position['last_move'] or 'the start'}:", flush=True)
     for line in lines:
         depth = f" (depth {line['depth']})" if line["depth"] is not None else ""
-        print(f"  {line['eval']}{depth}  {line['pv']}", flush=True)
+        print(f"    {line['eval']}{depth}  {line['pv']}", flush=True)
 
 
 async def pgn_frames(response):
@@ -146,7 +148,7 @@ def retry_seconds(value):
     except ValueError:
         try:
             until = parsedate_to_datetime(value)
-            return max(60, (until - datetime.now(timezone.utc)).total_seconds())
+            return max(60, (until - datetime.now(UTC)).total_seconds())
         except (TypeError, ValueError):
             return 60
 
@@ -222,7 +224,7 @@ async def watch(client, path, engine, args, viewer):
                 position = {**position, "lines": lines}
                 latest[game_id] = (move_history, position)
                 viewer.set_game(position)
-                print_lines(lines)
+                print_lines(position, lines)
 
     tasks = [asyncio.create_task(receive()), asyncio.create_task(analyse_pending())]
     try:
@@ -262,13 +264,13 @@ async def run(args):
                 raise ValueError("--syzygy must point to a directory of Syzygy tablebases")
             options["SyzygyPath"] = str(args.syzygy)
         await asyncio.wait_for(engine.configure(options), timeout=10)
-        diagnostic(f"{engine.id.get('name', 'UCI engine')} | {args.threads} threads | {args.hash} MiB hash")
+        diagnostic(f"Flagfall | {engine.id.get('name', 'UCI engine')} | {args.threads} threads | {args.hash} MiB hash")
 
         async with AsyncExitStack() as stack:
             if args.serve:
                 await stack.enter_async_context(serve(viewer, args.port))
 
-            headers = {"User-Agent": "chess-broadcast-local/0.1"}
+            headers = {"User-Agent": "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"}
             if token := os.environ.get("LICHESS_TOKEN"):
                 headers["Authorization"] = f"Bearer {token}"
             client = await stack.enter_async_context(aiohttp.ClientSession(
@@ -306,7 +308,7 @@ async def run(args):
                 print_position(position)
                 lines = await analyse(engine, board, position["id"], args)
                 viewer.set_game({**position, "lines": lines})
-                print_lines(lines)
+                print_lines(position, lines)
             if args.serve:
                 await asyncio.Event().wait()
     finally:
