@@ -6,6 +6,9 @@ preview_urls = false
 
 routes = [{ pattern = "chess.squeakyfiddlepro.me", custom_domain = true }]
 
+[build]
+command = "bun install --frozen-lockfile && bun run build"
+
 [assets]
 directory = "web"
 binding = "ASSETS"

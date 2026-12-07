@@ -18,6 +18,12 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves
 
 In either browser viewer, right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
 
+### Other Lichess games
+
+On the hosted viewer, select the event name above the board to browse Lichess broadcasts or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship. To enable browsing on a local copy, run `bun install --frozen-lockfile` and `bun run build` first.
+
+Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. For an uncached standard position, **Run free analysis** requests one line from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while visible. Finished games can be viewed by link; analysis for ordinary online games is available after they finish.
+
 The default command follows the whole event, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
 
 ```sh
@@ -42,7 +48,7 @@ The Masters explorer shows the most played moves in the current position and add
 
 The engine uses all CPU threads available to the process and sets its hash to one eighth of the machine's usable total RAM, within Stockfish's limits. Automatic sizing respects CPU affinity and Linux cgroup v2 limits. Use `--threads`, `--hash`, and `--multipv` to override the defaults, or pass `--syzygy /path/to/tables` for local endgame tablebases.
 
-Positive evaluations favor White. Clocks are the last samples published by the broadcast, and the update time shows when Flagfall received the position.
+Positive evaluations favor White. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
 
 ## Deploying
 
@@ -87,7 +93,7 @@ The next useful addition is to save evaluations per move for replay and annotate
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser and Worker use native web APIs.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser uses native web APIs and [chessops](https://github.com/niklasf/chessops) for broadcast PGN and variants. Wrangler builds the browser bundle from `bun.lock` before deploying.
 
 ## Development
 
@@ -101,3 +107,5 @@ uv run --locked python -m unittest discover -s tests
 Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish/tree/sf_19) is available upstream.
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
+
+The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.1), [@badrap/result](https://github.com/badrap/result), and two [Lucide](https://lucide.dev/) icons. See [third-party licenses](web/assets/third-party-licenses.txt).

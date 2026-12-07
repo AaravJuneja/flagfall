@@ -1,0 +1,248 @@
+import { castlingSide } from "chessops/chess";
+import { lichessRules, lichessVariant } from "chessops/compat";
+import { makeFen, parseFen } from "chessops/fen";
+import { PgnParser, parseComment, startingPosition } from "chessops/pgn";
+import { makeSan, makeSanVariation, parseSan } from "chessops/san";
+import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
+import { setupPosition } from "chessops/variant";
+
+const LICHESS = "https://lichess.org";
+const STOCKFISH_ONLINE = "https://stockfish.online";
+const MIN_RETRY = 60_000;
+const ONLINE_DEPTH = 12;
+const ANALYSIS_INTERVAL = 12_000;
+const ID = /^[A-Za-z0-9]{8}$/;
+
+export function publicId(value) {
+  return ID.test(value ?? "") ? value : null;
+}
+
+export function parseSource(value) {
+  const input = value.trim();
+  if (publicId(input)) return { id: input };
+  try {
+    const url = new URL(input.startsWith("lichess.org/") ? `https://${input}` : input);
+    if (url.origin !== LICHESS) return null;
+    const [first, second, third, fourth, fifth, extra] = url.pathname.split("/").filter(Boolean);
+    if (first === "broadcast" && second && !extra) {
+      if (publicId(fourth)) return { round: fourth, board: publicId(fifth) };
+      if (publicId(third) && !fourth) return { tour: third };
+    }
+    if (!third && (second === undefined || second === "white" || second === "black")) {
+      const id = publicId(first?.match(/^([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?$/)?.[1]);
+      if (id) return { game: id };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function retryDelay(retryAfter) {
+  if (!retryAfter) return MIN_RETRY;
+  const seconds = Number(retryAfter);
+  const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retryAfter) - Date.now();
+  return Math.max(MIN_RETRY, delay || 0);
+}
+
+class Provider {
+  constructor(origin) {
+    this.origin = origin;
+    this.queue = Promise.resolve();
+    this.pending = new Map();
+    this.cache = new Map();
+    this.retryAt = Number(globalThis.sessionStorage?.getItem(`flagfall.retry.${this.origin}`)) || 0;
+  }
+
+  request(path, { read = "json", ttl = 0, signal } = {}) {
+    const cached = this.cache.get(path);
+    if (cached?.until > Date.now()) return Promise.resolve(cached.value);
+    // Requests tied to a selection can be cancelled without cancelling other readers.
+    if (!signal && this.pending.has(path)) return this.pending.get(path);
+    const task = this.queue.then(async () => {
+      signal?.throwIfAborted();
+      const cached = this.cache.get(path);
+      if (cached?.until > Date.now()) return cached.value;
+      if (this.retryAt > Date.now()) throw this.limited();
+
+      const timeout = AbortSignal.timeout(12_000);
+      const response = await fetch(this.origin + path, {
+        credentials: "omit",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (response.status === 429) {
+        this.retryAt = Date.now() + retryDelay(response.headers.get("Retry-After"));
+        globalThis.sessionStorage?.setItem(`flagfall.retry.${this.origin}`, String(this.retryAt));
+        await response.body?.cancel();
+        throw this.limited();
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+      }
+      const value = await response[read]();
+      if (ttl) this.cache.set(path, { value, until: Date.now() + ttl });
+      return value;
+    });
+    this.queue = task.catch(() => {});
+    if (!signal) {
+      this.pending.set(path, task);
+      const clear = () => this.pending.delete(path);
+      task.then(clear, clear);
+    }
+    return task;
+  }
+
+  limited() {
+    return Object.assign(new Error("Rate limited"), { status: 429, retryAt: this.retryAt });
+  }
+}
+
+const lichess = new Provider(LICHESS);
+const stockfish = new Provider(STOCKFISH_ONLINE);
+
+export async function directory(page = 1) {
+  return lichess.request(`/api/broadcast/top?page=${page}`, { ttl: 60_000 });
+}
+
+export async function getTour(id) {
+  return lichess.request(`/api/broadcast/${id}`, { ttl: 60_000 });
+}
+
+export async function getRoundInfo(id) {
+  return lichess.request(`/api/broadcast/-/-/${id}`, { ttl: 60_000 });
+}
+
+function snapshot({ headers, moves }, receivedAt, publicGameId) {
+  const start = startingPosition(headers);
+  if (start.isErr || headers.get("White") === "?" || headers.get("Black") === "?") return null;
+  const pos = start.unwrap();
+  const startingTurn = pos.turn;
+  const firstMove = pos.fullmoves;
+  const clocks = { white: null, black: null };
+  const played = [];
+  let lastMove = null;
+  let lastUci = null;
+  for (const node of moves.mainline()) {
+    const move = parseSan(pos, node.san);
+    if (!move) break; // Keep the last legal position if a live feed publishes a bad move.
+    for (const comment of node.comments ?? []) {
+      const { clock } = parseComment(comment);
+      if (clock !== undefined) clocks[pos.turn] = clock;
+    }
+    const side = castlingSide(pos, move);
+    lastUci = makeUci(side ? { ...move, to: kingCastlesTo(pos.turn, side) } : move);
+    lastMove = `${pos.fullmoves}${pos.turn === "white" ? ". " : "..."}${node.san}`;
+    played.push(node.san);
+    pos.play(move);
+  }
+
+  const name = headers.get("Variant") ?? "";
+  const variant = /960|fischer|^wild\//i.test(name) ? "chess960" : lichessVariant(pos.rules);
+  const url = headers.get("GameURL");
+  return {
+    id: publicGameId ?? url?.split("/").at(-1) ?? [headers.get("Round"), headers.get("White"), headers.get("Black")].join("/"),
+    event: headers.get("BroadcastName") ?? headers.get("Event"),
+    round: headers.get("Round"),
+    white: headers.get("White"),
+    black: headers.get("Black"),
+    titles: { white: headers.get("WhiteTitle"), black: headers.get("BlackTitle") },
+    ratings: { white: headers.get("WhiteElo"), black: headers.get("BlackElo") },
+    opening: headers.get("Opening"),
+    result: headers.get("Result"),
+    fen: makeFen(pos.toSetup()),
+    variant,
+    last_move: lastMove,
+    last_move_uci: lastUci,
+    moves: played,
+    starting_turn: startingTurn,
+    first_move: firstMove,
+    clocks,
+    received_at: receivedAt,
+    terminal: pos.isEnd(),
+    public_game: Boolean(publicGameId),
+    lines: [],
+  };
+}
+
+export function parseGames(pgn, gameId) {
+  const games = new Map();
+  const now = new Date().toISOString();
+  new PgnParser((raw, error) => {
+    if (error) throw error;
+    const game = snapshot(raw, now, gameId);
+    if (game) games.set(game.id, game);
+  }).parse(pgn);
+  return games;
+}
+
+export async function getRoundGames(id, signal) {
+  const pgn = await lichess.request(`/api/broadcast/round/${id}.pgn?clocks=true&comments=false`, { read: "text", signal });
+  return parseGames(pgn);
+}
+
+export async function getPublicGame(id, signal) {
+  const pgn = await lichess.request(`/game/export/${id}?clocks=true&evals=false&opening=true`, { read: "text", signal });
+  return parseGames(pgn, id);
+}
+
+function formatLine(pos, { moves, mate, cp }, depth) {
+  if (typeof moves !== "string" || (!Number.isFinite(mate) && !Number.isFinite(cp))) return null;
+  const position = pos.clone();
+  const variation = [];
+  for (const uci of moves.trim().split(/\s+/).slice(0, 10)) {
+    const move = parseUci(uci);
+    if (!move || !position.isLegal(move)) break;
+    variation.push(move);
+    position.play(move);
+  }
+  if (!variation.length) return null;
+  const score = Number.isFinite(mate) ? `#${mate >= 0 ? "+" : ""}${mate}` : `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}`;
+  return { eval: score, depth, move: makeSan(pos, variation[0]), pv: makeSanVariation(pos, variation) };
+}
+
+const analyses = new Map();
+let nextAnalysis = 0;
+
+export function analysisKey(game) {
+  return `${game.variant} ${game.fen}`;
+}
+
+export function cachedAnalysis(game) {
+  return analyses.get(analysisKey(game));
+}
+
+export function analysisDelay() {
+  return Math.max(0, nextAnalysis - Date.now());
+}
+
+export async function evaluate(game, signal, fallback = false) {
+  const key = analysisKey(game);
+  const cached = analyses.get(key);
+  if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
+  signal.throwIfAborted();
+  nextAnalysis = Date.now() + ANALYSIS_INTERVAL;
+
+  const pos = parseFen(game.fen).chain((setup) => setupPosition(lichessRules(game.variant), setup)).unwrap();
+  let result;
+  if (fallback && game.variant === "standard") {
+    const query = new URLSearchParams({ fen: game.fen, depth: ONLINE_DEPTH });
+    const data = await stockfish.request(`/api/s/v2.php?${query}`, { signal });
+    const cp = Number.isFinite(data.evaluation) ? data.evaluation * 100 : undefined;
+    const line = data.success && formatLine(pos, { moves: data.continuation, mate: data.mate, cp }, ONLINE_DEPTH);
+    if (!line) throw new Error("No Stockfish Online evaluation");
+    result = { state: "cloud_complete", lines: [line], provider: "Stockfish Online" };
+  } else {
+    const query = new URLSearchParams({ fen: game.fen, multiPv: 3, variant: game.variant });
+    try {
+      const data = await lichess.request(`/api/cloud-eval?${query}`, { signal });
+      const lines = data.pvs.map((pv) => formatLine(pos, pv, data.depth)).filter(Boolean);
+      if (lines.length) result = { state: "cloud_complete", lines, provider: "Lichess cloud" };
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+    result ??= { state: "cloud_missing", lines: [] };
+  }
+  analyses.set(key, result);
+  return result;
+}

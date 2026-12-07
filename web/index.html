@@ -20,14 +20,16 @@
       <symbol id="pc-b" viewBox="0 0 40 40"><rect x="9" y="31" width="22" height="4.5" rx="1.5"/><path d="M13 31C15 27.5 17 25 17 22H23C23 25 25 27.5 27 31Z"/><rect x="15" y="19.5" width="10" height="2.5" rx="1"/><path d="M20 7C25 10.5 26.5 14.5 24.5 19.5H15.5C13.5 14.5 15 10.5 20 7Z"/><circle cx="20" cy="5.5" r="2"/><path class="pc-detail" d="M22.4 10.6L18.6 14.6"/></symbol>
       <symbol id="pc-q" viewBox="0 0 40 40"><rect x="9" y="31" width="22" height="4.5" rx="1.5"/><path d="M12.5 31C14.5 26.5 16 22.5 16 19H24C24 22.5 25.5 26.5 27.5 31Z"/><rect x="14.5" y="17" width="11" height="2.5" rx="1"/><path d="M10 10.5L14 17H26L30 10.5L25 13.5L20 8L15 13.5Z"/><circle cx="10" cy="9.5" r="2"/><circle cx="20" cy="6.5" r="2"/><circle cx="30" cy="9.5" r="2"/></symbol>
       <symbol id="pc-k" viewBox="0 0 40 40"><rect x="9" y="31" width="22" height="4.5" rx="1.5"/><path d="M12.5 31C14.5 26.5 16 22.5 16 19.5H24C24 22.5 25.5 26.5 27.5 31Z"/><rect x="14.5" y="17.5" width="11" height="2.5" rx="1"/><path d="M14 17.5C11 13.5 13.5 9.5 17 11.5L20 13.5L23 11.5C26.5 9.5 29 13.5 26 17.5Z"/><path d="M18.9 3H21.1V6H24V8.2H21.1V12H18.9V8.2H16V6H18.9Z"/></symbol>
+      <symbol id="icon-events" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5m-10 4 5 5 5-5"/></symbol>
+      <symbol id="icon-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
     </svg>
 
     <div class="app">
       <header class="top">
         <h1 class="brand">
-          <svg class="wordmark" viewBox="0 -112 478 160" role="img" aria-label="Flagfall">
+          <a href="/" aria-label="Flagfall home"><svg class="wordmark" viewBox="0 -112 478 160" aria-hidden="true">
             <path d="M22 0V-81A22 22 0 0 1 44 -103H62M0 -63H50M83 0V-112M169 -36A27 27 0 1 1 115 -36A27 27 0 1 1 169 -36ZM169 -72V0M255 -36A27 27 0 1 1 201 -36A27 27 0 1 1 255 -36ZM255 -72V12A27 27 0 0 1 228 39H206M300 0V-81A22 22 0 0 1 322 -103H340M278 -63H328M405 -36A27 27 0 1 1 351 -36A27 27 0 1 1 405 -36ZM405 -72V0M437 0V-112M469 0V-112"/>
-          </svg>
+          </svg></a>
         </h1>
         <div class="link" id="link" data-alert="false">
           <svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
@@ -45,8 +47,13 @@
       <main class="desk">
         <section class="stage" aria-labelledby="game-title">
           <div class="stage-head">
-            <div>
-              <h2 class="game-title" id="game-title">Waiting for a game</h2>
+            <div class="stage-context">
+              <button class="quiet event-switch" id="event-switch" type="button" aria-haspopup="dialog">
+                <span id="event-name">World Chess Championship</span>
+                <svg class="small-icon" aria-hidden="true"><use href="#icon-events"/></svg>
+                <span class="sr-only">, browse Lichess broadcasts</span>
+              </button>
+              <h2 class="game-title" id="game-title" tabindex="-1">Waiting for a game</h2>
               <p class="freshness" id="freshness">Games appear here as soon as the broadcast sends one.</p>
             </div>
             <button class="quiet" id="flip" type="button" aria-pressed="false">Flip board</button>
@@ -67,6 +74,7 @@
           <section class="games" id="games" aria-labelledby="games-title" hidden>
             <div class="side-head">
               <h2 id="games-title">Games</h2>
+              <select class="quiet round-select" id="round-select" aria-label="Round" hidden></select>
               <button class="quiet" id="follow" type="button" hidden>Follow latest</button>
             </div>
             <ul class="game-list" id="game-list"></ul>
@@ -78,6 +86,7 @@
               <p class="side-meta" id="engine-meta"></p>
             </div>
             <ol class="lines" id="lines"></ol>
+            <button class="quiet cloud-action" id="cloud-action" type="button" hidden>Run free analysis</button>
           </section>
 
           <section id="masters" aria-labelledby="masters-title" hidden>
@@ -98,6 +107,27 @@
         </div>
       </main>
     </div>
+
+    <dialog id="event-dialog" aria-labelledby="event-title">
+      <div class="event-dialog-head">
+        <h2 id="event-title">Lichess broadcasts</h2>
+        <form method="dialog">
+          <button class="quiet event-close" type="submit" aria-label="Close"><svg class="small-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+        </form>
+      </div>
+      <form id="source-form" class="source-form">
+        <label for="source-input">Lichess link or ID</label>
+        <div class="source-field">
+          <input id="source-input" type="text" required autocomplete="off" spellcheck="false" aria-describedby="source-error">
+          <button class="quiet" type="submit">Open</button>
+        </div>
+        <p id="source-error" class="source-error" role="status"></p>
+      </form>
+      <a class="event-row" id="championship-link" href="/" autofocus>
+        <span>World Chess Championship</span><span>Home</span>
+      </a>
+      <div id="event-results"></div>
+    </dialog>
 
     <p class="sr-only" id="announcer" aria-live="polite"></p>
   </body>

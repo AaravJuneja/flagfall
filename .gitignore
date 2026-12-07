@@ -7,3 +7,5 @@ __pycache__/
 .dev.vars
 .dev.vars.*
 .wrangler/
+node_modules/
+web/assets/broadcast-data.js

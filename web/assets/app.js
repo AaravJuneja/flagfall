@@ -3,6 +3,8 @@
 const FILES = "abcdefgh";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const LOW_TIME_SECONDS = 300;
+const params = new URLSearchParams(location.search);
+const browseMode = ["broadcast", "round", "game"].some((name) => params.has(name));
 const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 // "offline" means an intentional one-off snapshot (a finished fetch or a local PGN), not a fault.
 const STATUS_TITLES = {
@@ -11,6 +13,8 @@ const STATUS_TITLES = {
   reconnecting: "Reconnecting",
   publisher_offline: "Engine offline",
   offline: "Snapshot",
+  upcoming: "Upcoming",
+  unavailable: "Unavailable",
 };
 const RESULT_TEXT = { "1-0": "White won", "0-1": "Black won", "1/2-1/2": "Draw" };
 
@@ -25,6 +29,8 @@ const state = {
   annotationDrag: null,
   status: { state: "connecting", message: "Waiting for the broadcast." },
   link: "connecting",
+  clock: null,
+  context: {},
 };
 
 function el(tag, props = {}, ...children) {
@@ -92,7 +98,7 @@ function whiteShare(text) {
 function parseFen(fen) {
   const [placement = "", turn = "w"] = String(fen ?? "").split(" ");
   const squares = new Map();
-  placement.split("/").forEach((row, index) => {
+  placement.replace(/~|\[.*\]/g, "").split("/").forEach((row, index) => {
     let file = 0;
     for (const ch of row) {
       if (/\d/.test(ch)) file += Number(ch);
@@ -208,7 +214,7 @@ function pieceSvg(ch) {
 function renderBoard(game) {
   const { squares, turn } = parseFen(game?.fen);
   const uci = game?.last_move_uci ?? "";
-  const moved = new Set(uci.length >= 4 ? [uci.slice(0, 2), uci.slice(2, 4)] : []);
+  const moved = new Set(uci.includes("@") ? [uci.slice(2)] : uci.length >= 4 ? [uci.slice(0, 2), uci.slice(2, 4)] : []);
   const lastSan = game?.last_move ?? "";
   const checkedKing = /[+#]$/.test(lastSan) ? (turn === "w" ? "K" : "k") : null;
 
@@ -267,16 +273,53 @@ function renderPlayers(game) {
         ? ""
         : el(
             "span",
-            { class: "player-clock" },
+            { class: "player-clock", "data-clock": side.key },
             el("span", { "aria-hidden": "true", text }),
             el("span", { class: "sr-only", text: spokenClock(seconds) }),
           ),
     );
   }
+  renderClocks(game);
+}
+
+function renderClocks(game = state.games.get(state.selectedId)) {
+  const turn = game?.fen.split(" ")[1] === "b" ? "black" : "white";
+  const sample = game?.clocks?.[turn];
+  if (!game || !Number.isFinite(sample)) {
+    state.clock = null;
+    return;
+  }
+
+  const running = game.result === "*" && game.moves?.length && !game.public_game && navigator.onLine &&
+    state.link === "open" && state.status.state === "connected";
+  const now = performance.now();
+  const key = JSON.stringify([game.id, game.fen, sample]);
+  if (state.clock?.key !== key) {
+    const age = Math.max(0, Date.now() - Date.parse(game.clock_since ?? game.received_at));
+    state.clock = { key, elapsed: running && Number.isFinite(age) ? age : 0, started: running ? now : null };
+  }
+  const clock = state.clock;
+  if (!running && clock.started !== null) {
+    clock.elapsed += now - clock.started;
+    clock.started = null;
+  } else if (running && clock.started === null) {
+    clock.started = now;
+  }
+  const elapsed = clock.elapsed + (clock.started === null ? 0 : now - clock.started);
+  const seconds = Math.max(0, Math.ceil(sample - elapsed / 1000));
+  const node = document.querySelector(`[data-clock="${turn}"]`);
+  if (!node) return;
+  const text = formatClock(seconds);
+  if (node.firstElementChild.textContent !== text) {
+    node.firstElementChild.textContent = text;
+    node.lastElementChild.textContent = spokenClock(seconds);
+  }
+  node.parentElement.dataset.low = String(seconds < LOW_TIME_SECONDS);
 }
 
 function renderEval(game) {
   const top = game?.lines?.[0];
+  $("evalbar-white").parentElement.dataset.unknown = String(browseMode && !top);
   const share = top ? whiteShare(top.eval) : 0.5;
   $("evalbar-white").style.height = `${(share * 100).toFixed(1)}%`;
 }
@@ -285,6 +328,8 @@ const EMPTY_LINES_TEXT = {
   searching: "Searching the current position.",
   paused: "Analysis paused.",
   unavailable: "Engine analysis is unavailable for this game.",
+  cloud_waiting: "Checking cloud analysis for this position.",
+  cloud_missing: "Lichess cloud has no analysis for this position.",
 };
 
 function engineMeta(analysis, depth) {
@@ -322,10 +367,16 @@ function renderLines(game) {
   const list = $("lines");
   const lines = game?.lines ?? [];
   // Older servers omit analysis_state; treat empty lines on a live game as a search in progress.
-  const analysis = game?.analysis_state ?? (game && game.result === "*" && !lines.length ? "searching" : null);
+  const analysis = game?.analysis_state ?? (game && browseMode ? "cloud_waiting" :
+    game && game.result === "*" && !lines.length ? "searching" : null);
   const publisherOffline = state.link === "lost" || state.status.state === "publisher_offline";
   const searchState = publisherOffline && ["searching", "restoring"].includes(analysis) ? "paused" : analysis;
-  list.dataset.searching = String(Boolean(game) && !lines.length && searchState === "searching");
+  list.dataset.searching = String(Boolean(game) && !lines.length && ["searching", "cloud_waiting"].includes(searchState));
+  const cloudAction = $("cloud-action");
+  if (cloudAction) {
+    cloudAction.hidden = !(searchState === "cloud_retry" || (searchState === "cloud_missing" && game.variant === "standard"));
+    cloudAction.textContent = searchState === "cloud_retry" ? "Try again" : "Run free analysis";
+  }
 
   if (!game) {
     $("engine-meta").textContent = "";
@@ -335,10 +386,10 @@ function renderLines(game) {
 
   const depths = lines.map((line) => line.depth).filter((d) => typeof d === "number");
   const depth = depths.length ? Math.max(...depths) : null;
-  $("engine-meta").textContent = engineMeta(searchState, depth);
+  $("engine-meta").textContent = game.provider && depth ? `Depth ${depth}, ${game.provider}` : engineMeta(searchState, depth);
 
   if (!lines.length) {
-    const text = EMPTY_LINES_TEXT[searchState] ?? "No engine lines for this position yet.";
+    const text = game.analysis_message ?? EMPTY_LINES_TEXT[searchState] ?? "No engine lines for this position yet.";
     list.replaceChildren(el("li", { class: "lines-empty", text }));
     return;
   }
@@ -380,10 +431,11 @@ function renderMoves(game, switched) {
   }
 
   const rows = [];
-  for (let i = 0; i < moves.length; i += 2) {
-    const number = i / 2 + 1;
+  const start = game.starting_turn === "black" ? -1 : 0;
+  for (let i = start; i < moves.length; i += 2) {
+    const number = (i - start) / 2 + (game.first_move ?? 1);
     const cell = (index) =>
-      index < moves.length
+      index >= 0 && index < moves.length
         ? el("span", {
             class: "mv",
             text: moves[index],
@@ -400,7 +452,7 @@ function renderFreshness() {
   const game = state.games.get(state.selectedId);
   const node = $("freshness");
   if (!game) {
-    node.textContent = "Games appear here as soon as the broadcast sends one.";
+    node.textContent = browseMode ? state.context.round ?? "" : "Games appear here as soon as the broadcast sends one.";
     return;
   }
   const received = new Date(game.received_at);
@@ -417,18 +469,19 @@ function renderFreshness() {
     );
   }
   if (!Number.isNaN(received.getTime())) {
-    node.append(`Updated ${ago(Date.now() - received.getTime())}, at ${clockTime(received)}.`);
+    node.append(`${browseMode ? "Checked" : "Updated"} ${ago(Date.now() - received.getTime())}, at ${clockTime(received)}.`);
   }
   if (paused) node.append(" ", el("span", { class: "alert", text: "Updates paused until the connection recovers." }));
 }
 
 function renderGame(switched = false) {
   const game = state.games.get(state.selectedId) ?? null;
+  const round = state.context.round || (game?.round && game.round !== "?" ? `round ${game.round}` : "");
   $("game-title").textContent = game
     ? `${game.white || "White"} v ${game.black || "Black"}`
-    : "Waiting for a game";
-  document.title = game ? `Flagfall: ${game.white} v ${game.black}, round ${game.round}` : "Flagfall";
-  if (game && game.round) $("game-title").append(el("span", { class: "sr-only", text: `, round ${game.round}` }));
+    : state.context.emptyTitle ?? "Waiting for a game";
+  document.title = game ? `Flagfall: ${game.white} v ${game.black}${round ? `, ${round}` : ""}` : "Flagfall";
+  if (game && round) $("game-title").append(el("span", { class: "sr-only", text: `, ${round}` }));
   renderBoard(game);
   renderPlayers(game);
   renderEval(game);
@@ -449,8 +502,12 @@ function renderGames() {
   const games = [...state.games.values()].sort(
     (a, b) => roundKey(a.round).localeCompare(roundKey(b.round)) || a.id.localeCompare(b.id),
   );
-  $("games").hidden = games.length < 2;
+  $("games").hidden = games.length < 2 && !(browseMode && state.context.round);
   $("follow").hidden = !state.pinned;
+  if (browseMode) {
+    renderRoundGames(games);
+    return;
+  }
   $("game-list").replaceChildren(
     ...games.map((game) => {
       const live = game.result === "*";
@@ -466,13 +523,42 @@ function renderGames() {
   );
 }
 
+function renderRoundGames(games) {
+  const list = $("game-list");
+  list.dataset.mode = "round";
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  const tabStop = games.some((game) => game.id === focused) ? focused : state.selectedId;
+  const top = list.scrollTop;
+  list.replaceChildren(...games.map((game, index) => {
+    const live = game.result === "*" && Boolean(game.moves.length);
+    const turn = game.fen.split(" ")[1] === "b" ? "black" : "white";
+    const result = live ? "Live" : game.result === "*" ? "Not started" : game.result;
+    const players = ["white", "black"].map((side) => el("span", {
+      class: "table-player", "data-to-move": String(live && side === turn),
+    },
+    el("span", { class: "table-dot", "data-black": String(side === "black"), "aria-hidden": "true" }),
+    el("span", { class: "table-name", text: [game.titles[side], game[side]].filter(Boolean).join(" ") }),
+    el("span", { text: live ? formatClock(game.clocks[side]) : null, "aria-hidden": "true" })));
+    const button = el("button", {
+      type: "button", "data-id": game.id, tabindex: game.id === tabStop ? 0 : -1,
+      "aria-label": `Board ${index + 1}: ${game.white} v ${game.black}, ${result}`,
+      "aria-pressed": String(game.id === state.selectedId),
+    }, el("span", { class: "table-number", text: index + 1 }), el("span", { class: "table-players" }, ...players),
+    el("span", { class: "g-state", "data-live": String(live), text: result }));
+    return el("li", {}, button);
+  }));
+  if (!games.length && state.context.round) list.append(el("li", { class: "lines-empty", text: "Pairings haven't been published yet." }));
+  list.scrollTop = top;
+  if (focused) [...list.querySelectorAll("button")].find((button) => button.dataset.id === focused)?.focus({ preventScroll: true });
+}
+
 function renderLink() {
   let title;
   let detail;
   let alert;
   if (state.link === "connecting") {
     title = "Connecting";
-    detail = "Opening the event stream.";
+    detail = browseMode ? "Opening the Lichess feed." : "Opening the event stream.";
     alert = false;
   } else if (state.link === "lost") {
     title = "Viewer disconnected";
@@ -481,12 +567,13 @@ function renderLink() {
   } else {
     title = STATUS_TITLES[state.status.state] ?? state.status.state;
     detail = state.status.message;
-    alert = ["reconnecting", "publisher_offline"].includes(state.status.state);
+    alert = ["reconnecting", "publisher_offline", "unavailable"].includes(state.status.state);
   }
   $("link").dataset.alert = String(alert);
   if ($("link-state").textContent !== title) $("link-state").textContent = title;
   if ($("link-detail").textContent !== detail) $("link-detail").textContent = detail;
   renderFreshness();
+  renderClocks();
 }
 
 /* Selection */
@@ -512,6 +599,62 @@ function select(id, { pinned }) {
 
 function announce(text) {
   $("announcer").textContent = text;
+}
+
+let broadcasts;
+
+function loadBroadcasts() {
+  broadcasts ??= import("./broadcasts.js").then(({ setupBroadcasts }) => setupBroadcasts({
+    el,
+    announce,
+    selected: () => state.games.get(state.selectedId),
+    setContext(context) {
+      Object.assign(state.context, context);
+      if (context.name) {
+        $("event-name").textContent = context.name;
+        $("event-switch").title = context.name;
+      }
+      renderGames();
+      renderGame();
+    },
+    setStatus(status, message) {
+      state.link = "open";
+      state.status = { state: status, message };
+      renderLink();
+    },
+    setAnalysis(game, result) {
+      const update = { ...game, analysis_state: result.state, analysis_message: result.message, lines: result.lines, provider: result.provider };
+      state.games.set(game.id, update);
+      renderEval(update);
+      renderLines(update);
+    },
+    present(games, preferred) {
+      const list = [...games.values()];
+      for (const entry of list) {
+        const previous = state.games.get(entry.id);
+        if (previous?.fen === entry.fen && previous.clocks.white === entry.clocks.white &&
+            previous.clocks.black === entry.clocks.black) {
+          entry.clock_since = previous.clock_since ?? previous.received_at;
+        }
+      }
+      const game = games.get(preferred) ?? list.find((entry) => entry.result === "*" && entry.moves.length) ?? list[0];
+      const previous = state.games.get(game?.id);
+      const changed = game?.fen !== previous?.fen || game?.last_move_uci !== previous?.last_move_uci;
+      state.games = games;
+      if (game && previous && !changed) {
+        Object.assign(game, { lines: previous.lines, analysis_state: previous.analysis_state,
+          analysis_message: previous.analysis_message, provider: previous.provider });
+      }
+      if (changed) clearAnnotations();
+      select(game?.id ?? null, { pinned: false });
+      if (preferred && !games.has(preferred) && game) announce("That board left the round. Showing the first available game.");
+      return game;
+    },
+  })).catch((error) => {
+    broadcasts = null;
+    throw error;
+  });
+  return broadcasts;
 }
 
 function onGame(game) {
@@ -657,7 +800,7 @@ board.addEventListener("lostpointercapture", (event) => {
   renderAnnotations();
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") clearAnnotations();
+  if (event.key === "Escape" && !$("event-dialog")?.open) clearAnnotations();
 });
 
 $("flip").addEventListener("click", () => {
@@ -670,7 +813,39 @@ $("flip").addEventListener("click", () => {
 
 $("game-list").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-id]");
-  if (button) select(button.dataset.id, { pinned: true });
+  if (!button) return;
+  select(button.dataset.id, { pinned: !browseMode });
+  if (browseMode) {
+    loadBroadcasts().then(({ choose }) => choose(state.games.get(state.selectedId), true));
+    if (matchMedia("(max-width: 880px)").matches) $("game-title").focus();
+  }
+});
+
+$("game-list").addEventListener("focusin", (event) => {
+  if (!browseMode || !event.target.matches("button[data-id]")) return;
+  for (const button of $("game-list").querySelectorAll("button")) button.tabIndex = button === event.target ? 0 : -1;
+});
+
+$("game-list").addEventListener("keydown", (event) => {
+  if (!browseMode || !event.target.matches("button[data-id]")) return;
+  const rows = [...$("game-list").querySelectorAll("button[data-id]")];
+  const index = rows.indexOf(event.target);
+  let next;
+  if (event.key === "ArrowUp") next = rows[Math.max(0, index - 1)];
+  else if (event.key === "ArrowDown") next = rows[Math.min(index + 1, rows.length - 1)];
+  else if (event.key === "Home") next = rows[0];
+  else if (event.key === "End") next = rows.at(-1);
+  else if (/^\p{L}$/u.test(event.key) && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    const letter = event.key.toLocaleLowerCase();
+    next = [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find(({ dataset }) => {
+      const game = state.games.get(dataset.id);
+      return [game.white, game.black].some((name) => name.toLocaleLowerCase().startsWith(letter));
+    });
+  }
+  if (next) {
+    event.preventDefault();
+    next.focus();
+  }
 });
 
 $("follow").addEventListener("click", () => select(latestGameId(), { pinned: false }));
@@ -678,5 +853,25 @@ $("follow").addEventListener("click", () => select(latestGameId(), { pinned: fal
 buildBoard();
 renderGame(true);
 renderLink();
-setInterval(renderFreshness, 1000);
-connect();
+setInterval(() => {
+  renderFreshness();
+  renderClocks();
+}, 1000);
+window.addEventListener("offline", () => renderClocks());
+window.addEventListener("online", () => renderClocks());
+
+function showBrowseError() {
+  state.link = "open";
+  state.status = { state: "unavailable", message: "Lichess browsing could not load." };
+  renderLink();
+}
+
+$("event-switch")?.addEventListener("click", () => {
+  loadBroadcasts().then(({ openDialog }) => openDialog()).catch(() => {
+    $("event-results").textContent = "Lichess browsing could not load.";
+    $("event-dialog").showModal();
+  });
+});
+
+if (browseMode) loadBroadcasts().then(({ openRoute }) => openRoute()).catch(showBrowseError);
+else connect();
