@@ -2,7 +2,7 @@
   <img src="./brand/hero.svg" alt="Flagfall" width="100%" />
 </p>
 
-Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your own computer. Watch at [chess.squeakyfiddlepro.me](https://chess.squeakyfiddlepro.me) or run the browser and terminal viewers locally.
+Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your own computer, and browse other public Lichess broadcasts and games with free cloud analysis. Watch at [chess.squeakyfiddlepro.me](https://chess.squeakyfiddlepro.me) or run the browser and terminal viewers locally.
 
 ## Setup
 
@@ -14,17 +14,11 @@ uv sync --locked
 uv run --locked python chess_live.py --serve
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Use `--port` to pick another port, or omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
 
-In either browser viewer, right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
+## Following a feed
 
-### Other Lichess games
-
-On the hosted viewer, select the event name above the board to browse Lichess broadcasts or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship. To enable browsing on a local copy, run `bun install --frozen-lockfile` and `bun run build` first.
-
-Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. For an uncached standard position, **Run free analysis** requests one line from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while visible. Finished games can be viewed by link; analysis for ordinary online games is available after they finish.
-
-The default command follows the whole event, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
+The default command follows the whole championship, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
 
 ```sh
 # Give the last position of Game 10 a short scan, then exit.
@@ -40,6 +34,8 @@ uv run --locked python chess_live.py --round 11 --multipv 1
 uv run --locked python chess_live.py --pgn match.pgn
 ```
 
+## Analysis
+
 Stockfish searches continuously and shows up to three candidate moves, highlighting the best. The search deepens until a new position replaces it. If several boards update, the most recently changed position gets the engine. With a multi-game PGN or round snapshot, continuous mode analyses the last game in the file. `--seconds N` gives every game a finite search and lets the terminal command exit.
 
 Continuous analysis saves the deepest complete set of lines in local SQLite under `$XDG_STATE_HOME/flagfall` (default `~/.local/state/flagfall`). On restart, Flagfall can show saved lines for the same position and move history while Stockfish rebuilds its in-memory search. The saved depth stays visible until Stockfish goes deeper.
@@ -48,13 +44,23 @@ The Masters explorer shows the most played moves in the current position and add
 
 The engine uses all CPU threads available to the process and sets its hash to one eighth of the machine's usable total RAM, within Stockfish's limits. Automatic sizing respects CPU affinity and Linux cgroup v2 limits. Use `--threads`, `--hash`, and `--multipv` to override the defaults, or pass `--syzygy /path/to/tables` for local endgame tablebases.
 
+## Browser viewer
+
+Right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
+
 Positive evaluations favor White. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
+
+### Other Lichess games
+
+Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship. To enable browsing on a local copy, run `bun install --frozen-lockfile` and `bun run build` first.
+
+These games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. For an uncached standard position, **Run free analysis** requests one line from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Finished games can be opened by link, and ordinary online games can be analysed once they finish.
 
 ## Deploying
 
 ### Cloudflare Workers
 
-Needs [Bun](https://bun.sh), `jq`, a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `wrangler.toml` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo.
+Needs [Bun](https://bun.sh), `jq`, a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `wrangler.toml` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo. Wrangler builds the browser bundle before each deploy.
 
 ```sh
 bunx wrangler@4.171.1 deploy --secrets-file /path/to/worker-secrets.json
@@ -71,7 +77,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ### How production runs
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Add `--serve` to open the local viewer too.
-- **Hosted viewer:** the Worker serves the browser files. One SQLite-backed Durable Object keeps the latest board and analysis and streams updates to viewers.
+- **Hosted viewer:** the Worker serves the browser files. One SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser.
 - **When the publisher stops:** the site keeps the last board and marks the engine offline. Hosted updates are batched to fit the Worker's daily request allowance; Stockfish's search does not wait for them.
 
 ## Feed and engine choices
@@ -85,7 +91,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 - [Lichess Broadcasts](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) and [World Chess](https://worldchess.com/watch/fide-world-chess-championship-2026) already offer live boards and evaluations. Use them if you just want to watch.
 - [ChessDada](https://chessdada.com/world-championship-2026.html) uses the Lichess broadcast with Lichess cloud evaluations. The [Lichess external engine reference](https://github.com/lichess-org/external-engine) can connect a native engine to the Lichess analysis board; its API is marked alpha.
 - [ChessMenthol](https://github.com/rashidmya/ChessMenthol) can analyse a board with native Stockfish in its desktop app. It reads the board from the screen, so it does not depend on a broadcast API.
-- Flagfall combines automatic broadcast following with a pinned, tunable native engine, a local browser board, and terminal output.
+- Flagfall combines automatic broadcast following with a pinned, tunable native engine, saved analysis depth, a browser board for any public Lichess broadcast, and terminal output.
 
 ## Where to take it next
 
@@ -93,12 +99,14 @@ The next useful addition is to save evaluations per move for replay and annotate
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser uses native web APIs and [chessops](https://github.com/niklasf/chessops) for broadcast PGN and variants. Wrangler builds the browser bundle from `bun.lock` before deploying.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser uses native web APIs and [chessops](https://github.com/niklasf/chessops) for broadcast PGN and variants, bundled by Bun from `bun.lock`. The hosted relay is a Cloudflare Worker with one Durable Object.
 
 ## Development
 
 ```sh
 uv sync --locked
+bun install --frozen-lockfile
+bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
