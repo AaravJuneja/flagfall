@@ -121,6 +121,7 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
   const firstMove = pos.fullmoves;
   const startingFen = makeFen(pos.toSetup());
   const clocks = { white: null, black: null };
+  const moveClocks = [];
   const played = [];
   const evals = [null];
   let lastMove = null;
@@ -129,9 +130,10 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
     const move = parseSan(pos, node.san);
     if (!move) break; // Keep the last legal position if a live feed publishes a bad move.
     let evaluation = null;
+    let moveClock = null;
     for (const comment of node.comments ?? []) {
       const { clock, evaluation: score } = parseComment(comment);
-      if (clock !== undefined) clocks[pos.turn] = clock;
+      if (clock !== undefined) clocks[pos.turn] = moveClock = clock;
       if (score) evaluation = scoreText(score.mate, score.pawns * 100);
     }
     const side = castlingSide(pos, move);
@@ -139,6 +141,7 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
     lastMove = `${pos.fullmoves}${pos.turn === "white" ? ". " : "..."}${node.san}`;
     played.push(node.san);
     evals.push(evaluation && [evaluation, null, null]);
+    moveClocks.push(moveClock);
     pos.play(move);
   }
 
@@ -163,6 +166,7 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
     starting_turn: startingTurn,
     first_move: firstMove,
     clocks,
+    move_clocks: moveClocks,
     evals,
     ...(startingFen === INITIAL_FEN ? {} : { starting_fen: startingFen }),
     received_at: receivedAt,

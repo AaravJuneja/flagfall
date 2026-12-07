@@ -797,6 +797,8 @@ a.quiet {
   margin: 8px 0 0 -10px;
 }
 
+.pgn-download { margin-left: auto; }
+
 .review-summary {
   display: grid;
   gap: 4px;
