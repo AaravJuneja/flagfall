@@ -21,8 +21,7 @@ export default {
       if (request.method !== "GET") return new Response(null, { status: 405 });
       return env.FEED.getByName("broadcast").fetch(request);
     }
-    if (url.pathname.startsWith("/assets/")) url.pathname = url.pathname.slice("/assets".length);
-    return env.ASSETS.fetch(new Request(url, request));
+    return env.ASSETS.fetch(request);
   },
 };
 
@@ -52,7 +51,11 @@ export class Feed extends DurableObject {
           !Array.isArray(payload.games) || payload.games.some((game) => typeof game?.id !== "string")) {
         return new Response(null, { status: 400 });
       }
-      const update = { ...payload, received: Date.now() };
+      const starting = payload.games.length === 0 && payload.status.state !== "offline";
+      const games = starting ? (this.update?.games ?? []).map((game) => (
+        ["searching", "restoring"].includes(game.analysis_state) ? { ...game, analysis_state: "paused" } : game
+      )) : payload.games;
+      const update = { status: payload.status, games, received: Date.now() };
       await this.ctx.storage.put("latest", update);
       this.update = update;
       for (const notify of this.listeners) notify();
@@ -60,6 +63,7 @@ export class Feed extends DurableObject {
     }
 
     let lastStatus;
+    let lastRoster;
     const lastGames = new Map();
     const listeners = this.listeners;
     let resume;
@@ -76,6 +80,15 @@ export class Feed extends DurableObject {
           const data = event("game", game);
           if (lastGames.get(game.id) !== data) chunk += data;
           lastGames.set(game.id, data);
+        }
+        const ids = (update?.games ?? []).map((game) => game.id);
+        const roster = event("games", ids);
+        if (roster !== lastRoster) {
+          chunk += roster;
+          lastRoster = roster;
+          for (const id of lastGames.keys()) {
+            if (!ids.includes(id)) lastGames.delete(id);
+          }
         }
         if (!chunk) {
           await new Promise((resolve) => {

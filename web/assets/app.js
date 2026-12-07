@@ -1,6 +1,7 @@
 "use strict";
 
 const FILES = "abcdefgh";
+const SVG_NS = "http://www.w3.org/2000/svg";
 const LOW_TIME_SECONDS = 300;
 const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 // "offline" means an intentional one-off snapshot (a finished fetch or a local PGN), not a fault.
@@ -9,7 +10,6 @@ const STATUS_TITLES = {
   connected: "Live",
   reconnecting: "Reconnecting",
   publisher_offline: "Engine offline",
-  finished: "Broadcast finished",
   offline: "Snapshot",
 };
 const RESULT_TEXT = { "1-0": "White won", "0-1": "Black won", "1/2-1/2": "Draw" };
@@ -21,6 +21,8 @@ const state = {
   selectedId: null,
   pinned: false,
   flipped: localStorage.getItem("flagfall.flipped") === "true",
+  arrows: new Set(),
+  arrowDrag: null,
   status: { state: "connecting", message: "Waiting for the broadcast." },
   link: "connecting",
 };
@@ -140,18 +142,50 @@ function buildBoard() {
       nodes.push(square);
     });
   });
-  board.replaceChildren(...nodes);
+  board.replaceChildren(...nodes, $("board-arrows"));
   document.querySelector(".board-wrap").dataset.flipped = String(state.flipped);
   $("flip").setAttribute("aria-pressed", String(state.flipped));
+  renderArrows();
+}
+
+function squareCenter(square) {
+  const file = FILES.indexOf(square[0]);
+  const rank = Number(square[1]);
+  return state.flipped ? [7.5 - file, rank - 0.5] : [file + 0.5, 8.5 - rank];
+}
+
+function renderArrows() {
+  const arrows = [...state.arrows];
+  const drag = state.arrowDrag;
+  const preview = drag?.target ? drag.origin + drag.target : null;
+  if (preview && !state.arrows.has(preview)) arrows.push(preview);
+
+  $("arrow-lines").replaceChildren(...arrows.map((arrow) => {
+    const [x1, y1] = squareCenter(arrow.slice(0, 2));
+    const [x2, y2] = squareCenter(arrow.slice(2));
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const line = document.createElementNS(SVG_NS, "line");
+    line.setAttribute("x1", x1 + 0.25 * (x2 - x1) / length);
+    line.setAttribute("y1", y1 + 0.25 * (y2 - y1) / length);
+    line.setAttribute("x2", x2 - 0.15 * (x2 - x1) / length);
+    line.setAttribute("y2", y2 - 0.15 * (y2 - y1) / length);
+    if (arrow === preview) line.classList.add("arrow-preview");
+    return line;
+  }));
+}
+
+function clearArrows() {
+  state.arrows.clear();
+  state.arrowDrag = null;
+  renderArrows();
 }
 
 function pieceSvg(ch) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
+  const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", `pc ${ch === ch.toUpperCase() ? "pc-w" : "pc-b"}`);
   svg.setAttribute("viewBox", "0 0 40 40");
   svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(ns, "use");
+  const use = document.createElementNS(SVG_NS, "use");
   use.setAttribute("href", `#pc-${ch.toLowerCase()}`);
   svg.append(use);
   return svg;
@@ -164,7 +198,7 @@ function renderBoard(game) {
   const lastSan = game?.last_move ?? "";
   const checkedKing = /[+#]$/.test(lastSan) ? (turn === "w" ? "K" : "k") : null;
 
-  for (const node of $("board").children) {
+  for (const node of $("board").querySelectorAll(".sq")) {
     const square = node.dataset.square;
     const ch = squares.get(square);
     node.querySelector(".pc")?.remove();
@@ -242,6 +276,7 @@ const EMPTY_LINES_TEXT = {
 function engineMeta(analysis, depth) {
   if (depth === null) return analysis === "unavailable" ? "Engine unavailable" : "";
   if (analysis === "searching") return `Depth ${depth} and searching`;
+  if (analysis === "restoring") return `Saved depth ${depth}`;
   if (analysis === "complete") return `Depth ${depth}, search complete`;
   if (analysis === "paused") return `Paused at depth ${depth}`;
   if (analysis === "unavailable") return `Depth ${depth}, engine unavailable`;
@@ -258,8 +293,8 @@ function playRate(count, total) {
 
 function renderMasters(game) {
   const masters = game?.masters;
-  $("masters").hidden = !masters;
-  if (!masters) return;
+  $("masters").hidden = !masters?.games;
+  if (!masters?.games) return;
   const { games, moves } = masters;
   $("masters-total").textContent = `${countFormat.format(games)} ${games === 1 ? "game" : "games"}`;
   $("masters-moves").replaceChildren(
@@ -274,7 +309,8 @@ function renderLines(game) {
   const lines = game?.lines ?? [];
   // Older servers omit analysis_state; treat empty lines on a live game as a search in progress.
   const analysis = game?.analysis_state ?? (game && game.result === "*" && !lines.length ? "searching" : null);
-  const searchState = state.status.state === "publisher_offline" && analysis === "searching" ? "paused" : analysis;
+  const publisherOffline = state.link === "lost" || state.status.state === "publisher_offline";
+  const searchState = publisherOffline && ["searching", "restoring"].includes(analysis) ? "paused" : analysis;
   list.dataset.searching = String(Boolean(game) && !lines.length && searchState === "searching");
 
   if (!game) {
@@ -349,7 +385,10 @@ function renderMoves(game, switched) {
 function renderFreshness() {
   const game = state.games.get(state.selectedId);
   const node = $("freshness");
-  if (!game) return;
+  if (!game) {
+    node.textContent = "Games appear here as soon as the broadcast sends one.";
+    return;
+  }
   const received = new Date(game.received_at);
   const count = game.moves?.length ?? 0;
   const paused = state.link === "lost" || state.status.state === "reconnecting";
@@ -419,7 +458,7 @@ function renderLink() {
   let alert;
   if (state.link === "connecting") {
     title = "Connecting";
-    detail = "Opening the event stream from the local server.";
+    detail = "Opening the event stream.";
     alert = false;
   } else if (state.link === "lost") {
     title = "Viewer disconnected";
@@ -442,12 +481,13 @@ function latestGameId() {
   const games = [...state.games.values()];
   const live = games.filter((game) => game.result === "*");
   const pool = live.length ? live : games;
-  pool.sort((a, b) => b._movedAt - a._movedAt);
+  pool.sort((a, b) => b._movedAt - a._movedAt || roundKey(b.round).localeCompare(roundKey(a.round)));
   return pool[0]?.id ?? null;
 }
 
 function select(id, { pinned }) {
   const switched = id !== state.selectedId;
+  if (switched) clearArrows();
   state.selectedId = id;
   state.pinned = pinned;
   renderGames();
@@ -474,6 +514,7 @@ function onGame(game) {
     return;
   }
   if (game.id === state.selectedId) {
+    if (moved) clearArrows();
     if (moved || previous?.received_at !== game.received_at || previous?.result !== game.result ||
         previous?.clocks?.white !== game.clocks?.white || previous?.clocks?.black !== game.clocks?.black ||
         previous?.opening !== game.opening) {
@@ -523,9 +564,25 @@ function connect() {
     const game = parse(event);
     if (game && game.id) onGame(game);
   });
+  source.addEventListener("games", (event) => {
+    const roster = parse(event);
+    if (!Array.isArray(roster)) return;
+    const ids = new Set(roster);
+    let changed = false;
+    for (const id of state.games.keys()) {
+      if (!ids.has(id)) {
+        state.games.delete(id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    if (state.pinned && state.games.has(state.selectedId)) renderGames();
+    else select(latestGameId(), { pinned: false });
+  });
   source.addEventListener("error", () => {
     state.link = "lost";
     renderLink();
+    renderLines(state.games.get(state.selectedId));
     if (source.readyState === EventSource.CLOSED) {
       source.close();
       setTimeout(connect, retryMs);
@@ -536,7 +593,51 @@ function connect() {
 
 /* Start */
 
+const board = $("board");
+
+function arrowTarget(event) {
+  const square = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sq");
+  const target = board.contains(square) ? square.dataset.square : null;
+  return target === state.arrowDrag.origin ? null : target;
+}
+
+board.addEventListener("contextmenu", (event) => event.preventDefault());
+board.addEventListener("pointerdown", (event) => {
+  if (event.button === 0 && (state.arrows.size || state.arrowDrag)) clearArrows();
+  if (event.button !== 2 || !state.selectedId) return;
+  const origin = event.target.closest(".sq")?.dataset.square;
+  if (!origin) return;
+  event.preventDefault();
+  board.setPointerCapture(event.pointerId);
+  state.arrowDrag = { pointerId: event.pointerId, origin, target: null };
+});
+board.addEventListener("pointermove", (event) => {
+  const drag = state.arrowDrag;
+  if (drag?.pointerId !== event.pointerId) return;
+  const target = arrowTarget(event);
+  if (target === drag.target) return;
+  drag.target = target;
+  renderArrows();
+});
+board.addEventListener("pointerup", (event) => {
+  const drag = state.arrowDrag;
+  if (drag?.pointerId !== event.pointerId) return;
+  const target = arrowTarget(event);
+  if (target) {
+    const arrow = drag.origin + target;
+    if (!state.arrows.delete(arrow)) state.arrows.add(arrow);
+  }
+  state.arrowDrag = null;
+  renderArrows();
+});
+board.addEventListener("lostpointercapture", (event) => {
+  if (state.arrowDrag?.pointerId !== event.pointerId) return;
+  state.arrowDrag = null;
+  renderArrows();
+});
+
 $("flip").addEventListener("click", () => {
+  state.arrowDrag = null;
   state.flipped = !state.flipped;
   localStorage.setItem("flagfall.flipped", String(state.flipped));
   buildBoard();

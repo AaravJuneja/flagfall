@@ -16,6 +16,8 @@ uv run --locked python chess_live.py --serve
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
 
+On either viewer, right-click and drag between squares to draw an arrow. Draw the same arrow again to remove it, or left-click the board to clear all arrows. Annotations stay in your browser and clear when the position changes.
+
 The default command follows the whole event, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
 
 ```sh
@@ -34,7 +36,9 @@ uv run --locked python chess_live.py --pgn match.pgn
 
 Stockfish searches continuously and shows up to three candidate moves, highlighting the best. The search deepens until a new position replaces it. If several boards update, the most recently changed position gets the engine. With a multi-game PGN or round snapshot, continuous mode analyses the last game in the file. `--seconds N` gives every game a finite search and lets the terminal command exit.
 
-The Masters explorer shows the most played moves in the current position and adds historical play rates to matching Stockfish lines. Each percentage is the share of games in the [Lichess Masters database](https://lichess.org/api#tag/opening-explorer/GET/masters) that continued with that move. Use `--no-explorer` to skip the lookups. Local `--pgn` analysis works offline and does not query the explorer.
+Continuous analysis saves the deepest complete set of lines in local SQLite under `$XDG_STATE_HOME/flagfall` (default `~/.local/state/flagfall`). On restart, Flagfall can show saved lines for the same position and move history while Stockfish rebuilds its in-memory search. The saved depth stays visible until Stockfish goes deeper.
+
+The Masters explorer shows the most played moves in the current position and adds historical play rates to matching Stockfish lines. Each percentage is the share of games in the [Lichess Masters database](https://lichess.org/api#tag/opening-explorer/GET/masters) that continued with that move. After a confirmed miss, Flagfall skips further requests along that game line and keeps any matches it has already cached. Use `--no-explorer` to skip the lookups. Local `--pgn` analysis works offline and does not query the explorer.
 
 The engine uses all CPU threads available to the process and sets its hash to one eighth of the machine's usable total RAM, within Stockfish's limits. Automatic sizing respects CPU affinity and Linux cgroup v2 limits. Use `--threads`, `--hash`, and `--multipv` to override the defaults, or pass `--syzygy /path/to/tables` for local endgame tablebases.
 
@@ -83,7 +87,7 @@ The next useful addition is to save evaluations per move for replay and annotate
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `python-chess` handles PGN and UCI, and `psutil` detects machine resources. The browser and Worker use native web APIs.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser and Worker use native web APIs.
 
 ## Development
 
@@ -96,4 +100,4 @@ uv run --locked python -m unittest discover -s tests
 
 Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish/tree/sf_19) is available upstream.
 
-Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/fonts/OFL.txt).
+Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).

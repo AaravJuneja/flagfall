@@ -105,7 +105,7 @@ async def serve(viewer, port):
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/events", viewer.events)
-    app.router.add_static("/assets/", WEB_ROOT)
+    app.router.add_static("/assets/", WEB_ROOT / "assets")
     runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=1)
     await runner.setup()
     try:

@@ -37,7 +37,7 @@
           </svg>
           <div role="status">
             <p class="link-state" id="link-state">Connecting</p>
-            <p class="link-detail" id="link-detail">Opening the event stream from the local server.</p>
+            <p class="link-detail" id="link-detail">Opening the event stream.</p>
           </div>
         </div>
       </header>
@@ -55,7 +55,17 @@
           <div class="player" id="player-top"></div>
           <div class="board-wrap">
             <div class="evalbar" aria-hidden="true"><div class="evalbar-white" id="evalbar-white"></div></div>
-            <div class="board" id="board" role="img" aria-label="Empty board" aria-describedby="board-desc"></div>
+            <div class="board" id="board" role="img" aria-label="Empty board" aria-describedby="board-desc">
+              <svg id="board-arrows" class="board-arrows" viewBox="0 0 8 8" aria-hidden="true">
+                <defs>
+                  <marker id="arrow-tip" viewBox="0 0 10 10" markerUnits="userSpaceOnUse"
+                    markerWidth=".4" markerHeight=".4" refX="6" refY="5" orient="auto">
+                    <path d="M0 0L10 5 0 10Z" fill="currentColor" />
+                  </marker>
+                </defs>
+                <g id="arrow-lines"></g>
+              </svg>
+            </div>
           </div>
           <p class="sr-only" id="board-desc"></p>
           <div class="player" id="player-bottom"></div>
