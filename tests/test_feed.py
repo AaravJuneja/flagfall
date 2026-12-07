@@ -31,6 +31,7 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(position["last_move_uci"], "g1f3")
         self.assertEqual(position["moves"], ["e4", "e5", "Nf3"])
         self.assertEqual(position["clocks"], {"white": 7199, "black": 7198})
+        self.assertEqual(position["move_clocks"], [7199, 7198, None])
         self.assertEqual([move.uci() for move in board.move_stack], ["e2e4", "e7e5", "g1f3"])
 
         game, = parse_games(START + "1. e4 e5 2. Nf3 Nc6 *")

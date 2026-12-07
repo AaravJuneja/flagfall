@@ -17,13 +17,10 @@
   --faint: #6d7a73;
   --brass: #d2ab62;
   --flag: #ec6a58;
-  --sq-light: #dcc7a1;
-  --sq-dark: #a07a57;
-  --sq-move: #b7bd6e;
-  --coord-on-light: #6f4f35;
-  --coord-on-dark: #f1e5cc;
-  --grain-light: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.0035 0.11' numOctaves='3' seed='4'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.14 0 0 0 0 0.06 0 0 0 0.55 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
-  --grain-dark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='640' height='640'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.004 0.09' numOctaves='3' seed='11'/%3E%3CfeColorMatrix values='0 0 0 0 0.24 0 0 0 0 0.14 0 0 0 0 0.06 0 0 0 0.55 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  --sq-light: #bf9e68;
+  --sq-dark: #865b35;
+  --coord-on-light: #3d2918;
+  --coord-on-dark: #fff5e1;
   --piece-white: #f5f5ef;
   --piece-black: #141a17;
   --bar-black: #2b3933;
@@ -444,6 +441,10 @@ a.quiet {
   max-width: max(280px, calc(100svh - 300px));
   overflow: hidden;
   border-radius: 6px;
+  /* Lichess Wood 4 over a checkerboard shown until the texture loads. */
+  background:
+    url("boards/wood4-v1.webp") center / 100% 100% no-repeat,
+    conic-gradient(var(--sq-dark) 25%, var(--sq-light) 0 50%, var(--sq-dark) 0 75%, var(--sq-light) 0) 0 0 / 25% 25%;
 }
 
 .board-annotations {
@@ -483,33 +484,21 @@ a.quiet {
   opacity: 0.65;
 }
 
-/* Maple and walnut: flat colour with a faint grain that runs continuously across the board. */
 .sq {
   position: relative;
-  background-color: var(--sq-light);
-  background-image: var(--grain-light);
-  background-size: 800% 800%;
+  --sq-move: #bac56caa;
 }
 
 .sq[data-dark="true"] {
-  background-color: var(--sq-dark);
-  background-image: var(--grain-dark);
+  --sq-move: #586623a6;
 }
 
 .sq[data-mark="move"] {
-  background-color: color-mix(in srgb, var(--sq-light) 50%, var(--sq-move));
-}
-
-.sq[data-dark="true"][data-mark="move"] {
-  background-color: color-mix(in srgb, var(--sq-dark) 45%, var(--sq-move));
+  background-color: var(--sq-move);
 }
 
 .sq[data-check="true"] {
-  background-color: color-mix(in srgb, var(--sq-light) 45%, var(--flag));
-}
-
-.sq[data-dark="true"][data-check="true"] {
-  background-color: color-mix(in srgb, var(--sq-dark) 45%, var(--flag));
+  background-color: #a72f2ccc;
 }
 
 .coord {
@@ -522,7 +511,7 @@ a.quiet {
   z-index: 1;
 }
 
-.sq[data-dark="true"] .coord {
+.sq:is([data-dark="true"], [data-check="true"]) .coord {
   color: var(--coord-on-dark);
 }
 
@@ -646,7 +635,15 @@ a.quiet {
 .table-dot { width: 8px; height: 8px; border-radius: 2px; border: 1px solid var(--faint); background: var(--piece-white); }
 .table-dot[data-black="true"] { background: var(--piece-black); }
 .game-list[data-mode="round"] .g-state { grid-row: auto; }
-.lines-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0 -10px; }
+.lines-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 4px;
+}
+
+.lines-actions .quiet { border-radius: 999px; }
 
 .lines {
   display: grid;
@@ -796,6 +793,8 @@ a.quiet {
   gap: 4px;
   margin: 8px 0 0 -10px;
 }
+
+.pgn-download { margin-left: auto; }
 
 .review-summary {
   display: grid;

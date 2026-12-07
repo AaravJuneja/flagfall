@@ -53,11 +53,13 @@ def snapshot(game):
     board = game.board()
     moves = []
     clocks = {"white": None, "black": None}
+    move_clocks = []
     last_move = last_move_uci = None
     for node in game.mainline():
         color = chess.COLOR_NAMES[board.turn]
         if (clock := node.clock()) is not None:
             clocks[color] = clock
+        move_clocks.append(clock)
         number, white = board.fullmove_number, board.turn == chess.WHITE
         moves.append(board.san_and_push(node.move))
         last_move_uci = node.move.uci()
@@ -86,6 +88,7 @@ def snapshot(game):
         "last_move_uci": last_move_uci,
         "moves": moves,
         "clocks": clocks,
+        "move_clocks": move_clocks,
         "terminal": board.is_game_over(),
         "lines": [],
         "evals": [],

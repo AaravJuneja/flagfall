@@ -71,3 +71,11 @@ Copyright sadsnake1
 CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
 Source: https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro
 Unmodified. Noncommercial use only. Provided as-is, without warranties.
+
+Lichess Wood 4 board
+Copyright 2012-2026 the lila authors and pirouetti
+AGPL-3.0-or-later: boards/AGPL-3.0.txt
+Source: https://github.com/lichess-org/lila/blob/5b905153c32677034dbb3325ecbd66418a03281e/public/images/board/wood4.jpg
+Flagfall resized the board and converted it to WebP on 2026-12-07:
+magick wood4.jpg -strip -resize 640x640 -define webp:method=6 -quality 65 wood4-v1.webp
+Provided as-is, without warranties.

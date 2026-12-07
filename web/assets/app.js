@@ -211,6 +211,83 @@ function judgeMove(game, index) {
   return { kind, best, isBest: Boolean(best) && best === game.moves[index] };
 }
 
+/* Annotated PGN */
+
+const NAGS = { inaccuracy: "$6", mistake: "$2", blunder: "$4" };
+
+function pgnClock(seconds) {
+  const total = Math.max(0, Math.round(seconds));
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${Math.floor(total / 3600)}:${pad(Math.floor((total % 3600) / 60))}:${pad(total % 60)}`;
+}
+
+function pgnEval(text) {
+  const score = parseScore(text);
+  if (!score || score.mate === 0) return null;
+  return score.mate === undefined ? (score.cp / 100).toFixed(2) : `#${score.white ? "" : "-"}${score.mate}`;
+}
+
+// Lichess-style annotations: [%eval] and [%clk] commands, NAGs, and a short verdict.
+function gamePgn(game) {
+  const quote = (value) => `"${String(value ?? "?").replace(/[\\"]/g, "\\$&")}"`;
+  const tags = [
+    ["Event", game.event], ["Site", String(game.id).startsWith("https://") ? game.id : "?"],
+    ["Date", "????.??.??"], ["Round", game.round], ["White", game.white], ["Black", game.black],
+    ["Result", game.result],
+  ];
+  for (const [name, value] of [
+    ["WhiteTitle", game.titles?.white], ["BlackTitle", game.titles?.black],
+    ["WhiteElo", game.ratings?.white], ["BlackElo", game.ratings?.black], ["Opening", game.opening],
+  ]) {
+    if (value && value !== "?") tags.push([name, value]);
+  }
+  if (game.starting_fen) tags.push(["SetUp", "1"], ["FEN", game.starting_fen]);
+  tags.push(["Annotator", "Flagfall"]);
+
+  const tokens = [];
+  let number = game.first_move ?? (Number(game.starting_fen?.split(" ")[5]) || 1);
+  let interrupted = true;
+  game.moves.forEach((san, index) => {
+    const white = (index % 2 === 0) === startsWhite(game);
+    if (white) tokens.push(`${number}.`);
+    else if (interrupted) tokens.push(`${number}...`);
+    const { kind, best, isBest } = judgeMove(game, index);
+    tokens.push(kind ? `${san} ${NAGS[kind]}` : san);
+    const notes = [];
+    const evaluation = pgnEval(scoreAt(game, index + 1)?.text);
+    if (evaluation) notes.push(`[%eval ${evaluation}]`);
+    if (Number.isFinite(game.move_clocks?.[index])) notes.push(`[%clk ${pgnClock(game.move_clocks[index])}]`);
+    if (kind) notes.push(`${JUDGEMENTS[kind].name}.${best && !isBest ? ` ${best} was best.` : ""}`);
+    if (notes.length) tokens.push(`{ ${notes.join(" ")} }`);
+    interrupted = notes.length > 0;
+    if (!white) number += 1;
+  });
+  tokens.push(game.result || "*");
+
+  const lines = [];
+  let line = "";
+  for (const token of tokens) {
+    if (line && line.length + token.length + 1 > 79) {
+      lines.push(line);
+      line = token;
+    } else {
+      line = line ? `${line} ${token}` : token;
+    }
+  }
+  lines.push(line);
+  return `${tags.map(([name, value]) => `[${name} ${quote(value)}]`).join("\n")}\n\n${lines.join("\n")}\n`;
+}
+
+function downloadPgn() {
+  const game = state.games.get(state.selectedId);
+  if (!game?.moves?.length) return;
+  const slug = (name) => String(name ?? "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+  const name = [game.white, game.black].map(slug).filter(Boolean).join("-") || "game";
+  const url = URL.createObjectURL(new Blob([gamePgn(game)], { type: "application/x-chess-pgn" }));
+  el("a", { href: url, download: `${name}.pgn` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 /* Position */
 
 function parseFen(fen) {
@@ -260,7 +337,6 @@ function buildBoard() {
         "data-square": file + rank,
         "data-dark": (FILES.indexOf(file) + rank) % 2 === 1 ? "true" : "false",
       });
-      square.style.backgroundPosition = `${(col * 100) / 7}% ${(row * 100) / 7}%`;
       if (col === 0) square.append(el("span", { class: "coord coord-rank", text: String(rank) }));
       if (row === 7) square.append(el("span", { class: "coord coord-file", text: file }));
       nodes.push(square);
@@ -437,6 +513,8 @@ function renderClocks(game = state.games.get(state.selectedId)) {
   } else if (running && clock.started === null) {
     clock.started = now;
   }
+  // Earlier positions show their recorded clocks, which never count down.
+  if (state.ply !== null) return;
   const elapsed = clock.elapsed + (clock.started === null ? 0 : now - clock.started);
   const seconds = Math.max(0, Math.ceil(sample - elapsed / 1000));
   const node = document.querySelector(`[data-clock="${turn}"]`);
@@ -602,12 +680,37 @@ function patchMoves(list, game, kinds, current) {
   }
 }
 
+let followMoves = true;
+let scrollQueued = false;
+let autoScrollTop = null;
+
+// Scroll in the next frame so reading the list's size doesn't force an extra layout.
+function queueMoveScroll() {
+  if (scrollQueued) return;
+  scrollQueued = true;
+  requestAnimationFrame(() => {
+    scrollQueued = false;
+    const list = $("moves");
+    if (state.ply === null) {
+      if (followMoves) {
+        list.scrollTop = list.scrollHeight;
+        autoScrollTop = list.scrollTop;
+      }
+      return;
+    }
+    const node = list.querySelector('[aria-current="true"]');
+    if (node && (node.offsetTop < list.scrollTop || node.offsetTop + node.offsetHeight > list.scrollTop + list.clientHeight)) {
+      list.scrollTop = node.offsetTop - list.clientHeight / 2;
+    }
+  });
+}
+
 function renderMoves(game, switched) {
   const list = $("moves");
   $("opening").textContent = game?.opening || "";
   const moves = game?.moves ?? [];
-  const nearEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 24;
   const live = state.ply === null;
+  if (switched) followMoves = true;
   $("move-nav").hidden = !moves.length;
   $("move-prev").disabled = (state.ply ?? moves.length) <= 0;
   $("move-next").disabled = live;
@@ -625,14 +728,7 @@ function renderMoves(game, switched) {
   const scores = Array.from({ length: moves.length + 1 }, (_, ply) => scoreAt(game, ply)?.text ?? null);
   renderSummary(game, scores, judged);
   patchMoves(list, game, judged.map(({ kind }) => kind), live ? moves.length - 1 : state.ply - 1);
-  if (!live) {
-    const node = list.querySelector('[aria-current="true"]');
-    if (node && (node.offsetTop < list.scrollTop || node.offsetTop + node.offsetHeight > list.scrollTop + list.clientHeight)) {
-      list.scrollTop = node.offsetTop - list.clientHeight / 2;
-    }
-  } else if (switched || nearEnd) {
-    list.scrollTop = list.scrollHeight;
-  }
+  queueMoveScroll();
 }
 
 let summaryKey = null;
@@ -708,10 +804,16 @@ function viewedGame() {
     leaveReview();
     return game;
   }
+  // Each side's clock as it stood after its last move up to this point.
+  const clocks = { white: null, black: null };
+  for (let index = 0; index < state.ply; index++) {
+    const clock = game.move_clocks?.[index];
+    if (Number.isFinite(clock)) clocks[(index % 2 === 0) === startsWhite(game) ? "white" : "black"] = clock;
+  }
   return {
     ...game, ...state.review, reviewing: true, variant: game.variant ?? "standard", fen: entry.fen,
     last_move: entry.label, last_move_uci: entry.uci, moves: game.moves.slice(0, state.ply),
-    terminal: entry.terminal, clocks: {}, masters: null,
+    terminal: entry.terminal, clocks, masters: null,
   };
 }
 
@@ -719,6 +821,7 @@ function leaveReview() {
   if (state.ply === null) return;
   state.ply = null;
   state.review = null;
+  followMoves = true;
   clearAnnotations();
   if (broadcastApi) {
     if (browseMode && state.selectedId) broadcastApi.choose(state.games.get(state.selectedId), false, true);
@@ -1132,6 +1235,13 @@ for (const node of [$("moves"), $("move-nav")]) {
   }
 }
 
+$("moves").addEventListener("scroll", (event) => {
+  const list = event.currentTarget;
+  // Only the viewer's own scrolling decides whether the list keeps following new moves.
+  if (state.ply !== null || Math.abs(list.scrollTop - autoScrollTop) < 2) return;
+  followMoves = list.scrollTop + list.clientHeight >= list.scrollHeight - 48;
+}, { passive: true });
+
 $("moves").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-ply]");
   if (button) review(Number(button.dataset.ply));
@@ -1139,6 +1249,7 @@ $("moves").addEventListener("click", (event) => {
 $("move-prev").addEventListener("click", () => step(-1));
 $("move-next").addEventListener("click", () => step(1));
 $("move-live").addEventListener("click", () => review(null));
+$("pgn-download").addEventListener("click", downloadPgn);
 document.addEventListener("keydown", (event) => {
   if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey ||
       $("event-dialog")?.open || event.target.closest("input, select, textarea")) return;

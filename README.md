@@ -46,11 +46,21 @@ The engine uses all CPU threads available to the process and sets its hash to on
 
 ## Browser viewer
 
+### Board marks
+
 Right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
 
-Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game, and clocks hide while you look back. An earlier position first shows the line Flagfall's Stockfish saved for it, then asks Lichess cloud for up to three lines; **Run free analysis** covers positions the cloud doesn't have. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns. On a local copy, stepping through moves needs the Bun build described below.
+### Reviewing a game
+
+Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game. While you look back, each clock shows the time that player had left after their last move. An earlier position first shows the line Flagfall's Stockfish saved for it, then asks Lichess cloud for up to three lines; **Run free analysis** covers positions the cloud doesn't have. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns. On a local copy, stepping through moves needs the Bun build described below.
+
+### Move labels and accuracy
 
 Moves are marked `?!` inaccuracy, `?` mistake, or `??` blunder using [Lichess's open formula](https://github.com/lichess-org/lila/blob/master/modules/tree/src/main/Advice.scala): the drop in the mover's winning chances between the evaluations before and after the move. Once every position in a game has an evaluation, each player's accuracy appears under the moves, computed as on [Lichess](https://lichess.org/page/accuracy). Championship games get evaluations from the local engine as it follows them. A public Lichess game opened by link uses Lichess's computer analysis when the game has one. Other broadcast games only gain labels from cloud results as you step through moves, so their accuracy usually stays hidden. Labels such as Brilliant and Great are Chess.com features without a published formula, so Flagfall leaves them out.
+
+**Download PGN** saves the game with Lichess-style annotations: an `[%eval]` and `[%clk]` comment on each move where known, `$6`, `$2`, and `$4` marks for inaccuracies, mistakes, and blunders, and the best move after each marked one.
+
+### Evaluations and clocks
 
 Positive evaluations favor White. An evaluation of exactly 0.00 at high depth means Stockfish expects a draw, for example through a blockade or a forced repetition. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
 
@@ -95,11 +105,11 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 - [Lichess Broadcasts](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) and [World Chess](https://worldchess.com/watch/fide-world-chess-championship-2026) already offer live boards and evaluations. Use them if you just want to watch.
 - [ChessDada](https://chessdada.com/world-championship-2026.html) uses the Lichess broadcast with Lichess cloud evaluations. The [Lichess external engine reference](https://github.com/lichess-org/external-engine) can connect a native engine to the Lichess analysis board; its API is marked alpha.
 - [ChessMenthol](https://github.com/rashidmya/ChessMenthol) can analyse a board with native Stockfish in its desktop app. It reads the board from the screen, so it does not depend on a broadcast API.
-- Flagfall combines automatic broadcast following with a pinned, tunable native engine, saved analysis depth, move-by-move review with Lichess-style labels and accuracy, a browser board for any public Lichess broadcast, and terminal output.
+- Flagfall combines automatic broadcast following with a pinned, tunable native engine, saved analysis depth, move-by-move review with Lichess-style labels, accuracy, and annotated PGN export, a browser board for any public Lichess broadcast, and terminal output.
 
 ## Where to take it next
 
-The next useful additions are annotated PGN export from the saved evaluations and per-move clock times while reviewing. Keep The Week in Chess as a manual fallback until its round and board identifiers can be matched reliably with Lichess and feed switches can be labeled clearly.
+Lichess also splits accuracy into opening, middlegame, and endgame, which would need its game-phase detection. Keep The Week in Chess as a manual fallback until its round and board identifiers can be matched reliably with Lichess and feed switches can be labeled clearly.
 
 ## Stack
 
@@ -123,3 +133,5 @@ Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is pro
 The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.1), [@badrap/result](https://github.com/badrap/result), and four [Lucide](https://lucide.dev/) icons. See [third-party licenses](web/assets/third-party-licenses.txt).
 
 The board uses the [Maestro](https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro) pieces by sadsnake1 from Lichess, unmodified, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). That license allows noncommercial use only, so replace the pieces in `web/assets/pieces/` before any commercial use.
+
+The [Wood 4 board](https://github.com/lichess-org/lila/blob/5b905153c32677034dbb3325ecbd66418a03281e/public/images/board/wood4.jpg) is by the lila authors and pirouetti, under [AGPL-3.0-or-later](web/assets/boards/AGPL-3.0.txt). Flagfall serves a resized WebP version (about 15 KB).

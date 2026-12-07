@@ -3,3 +3,6 @@
 
 /assets/pieces/maestro/*
   Cache-Control: public, max-age=31536000, immutable
+
+/assets/boards/wood4-v1.webp
+  Cache-Control: public, max-age=31536000, immutable
