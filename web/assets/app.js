@@ -21,8 +21,8 @@ const state = {
   selectedId: null,
   pinned: false,
   flipped: localStorage.getItem("flagfall.flipped") === "true",
-  arrows: new Set(),
-  arrowDrag: null,
+  annotations: new Map(),
+  annotationDrag: null,
   status: { state: "connecting", message: "Waiting for the broadcast." },
   link: "connecting",
 };
@@ -142,10 +142,10 @@ function buildBoard() {
       nodes.push(square);
     });
   });
-  board.replaceChildren(...nodes, $("board-arrows"));
+  board.replaceChildren(...nodes, $("board-annotations"));
   document.querySelector(".board-wrap").dataset.flipped = String(state.flipped);
   $("flip").setAttribute("aria-pressed", String(state.flipped));
-  renderArrows();
+  renderAnnotations();
 }
 
 function squareCenter(square) {
@@ -154,30 +154,44 @@ function squareCenter(square) {
   return state.flipped ? [7.5 - file, rank - 0.5] : [file + 0.5, 8.5 - rank];
 }
 
-function renderArrows() {
-  const arrows = [...state.arrows];
-  const drag = state.arrowDrag;
-  const preview = drag?.target ? drag.origin + drag.target : null;
-  if (preview && !state.arrows.has(preview)) arrows.push(preview);
-
-  $("arrow-lines").replaceChildren(...arrows.map((arrow) => {
-    const [x1, y1] = squareCenter(arrow.slice(0, 2));
-    const [x2, y2] = squareCenter(arrow.slice(2));
-    const length = Math.hypot(x2 - x1, y2 - y1);
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("x1", x1 + 0.25 * (x2 - x1) / length);
-    line.setAttribute("y1", y1 + 0.25 * (y2 - y1) / length);
-    line.setAttribute("x2", x2 - 0.15 * (x2 - x1) / length);
-    line.setAttribute("y2", y2 - 0.15 * (y2 - y1) / length);
-    if (arrow === preview) line.classList.add("arrow-preview");
-    return line;
-  }));
+function annotationShape(key, color, preview = false) {
+  const origin = key.slice(0, 2);
+  const target = key.slice(2);
+  const [x, y] = squareCenter(origin);
+  const shape = document.createElementNS(SVG_NS, origin === target ? "circle" : "path");
+  shape.dataset.color = color;
+  if (preview) shape.classList.add("annotation-preview");
+  if (origin === target) {
+    shape.setAttribute("cx", x);
+    shape.setAttribute("cy", y);
+    shape.setAttribute("r", 0.41);
+  } else {
+    const [tx, ty] = squareCenter(target);
+    const length = Math.hypot(tx - x, ty - y);
+    const angle = (Math.atan2(ty - y, tx - x) * 180) / Math.PI;
+    const neck = length - 0.4;
+    shape.setAttribute("transform", `translate(${x} ${y}) rotate(${angle})`);
+    shape.setAttribute("d", `M .25 -.075 H ${neck} V -.2 L ${length} 0 L ${neck} .2 V .075 H .25 A .075 .075 0 0 1 .25 -.075 Z`);
+  }
+  return shape;
 }
 
-function clearArrows() {
-  state.arrows.clear();
-  state.arrowDrag = null;
-  renderArrows();
+function renderAnnotations() {
+  const drag = state.annotationDrag;
+  const preview = drag?.target ? drag.origin + drag.target : null;
+  const shapes = [];
+  for (const [key, color] of state.annotations) {
+    if (key !== preview) shapes.push(annotationShape(key, color));
+  }
+  if (preview) shapes.push(annotationShape(preview, drag.color, true));
+  $("board-annotations").replaceChildren(...shapes);
+}
+
+function clearAnnotations() {
+  if (!state.annotations.size && !state.annotationDrag) return;
+  state.annotations.clear();
+  state.annotationDrag = null;
+  renderAnnotations();
 }
 
 function pieceSvg(ch) {
@@ -487,7 +501,7 @@ function latestGameId() {
 
 function select(id, { pinned }) {
   const switched = id !== state.selectedId;
-  if (switched) clearArrows();
+  if (switched) clearAnnotations();
   state.selectedId = id;
   state.pinned = pinned;
   renderGames();
@@ -514,7 +528,7 @@ function onGame(game) {
     return;
   }
   if (game.id === state.selectedId) {
-    if (moved) clearArrows();
+    if (moved) clearAnnotations();
     if (moved || previous?.received_at !== game.received_at || previous?.result !== game.result ||
         previous?.clocks?.white !== game.clocks?.white || previous?.clocks?.black !== game.clocks?.black ||
         previous?.opening !== game.opening) {
@@ -595,49 +609,59 @@ function connect() {
 
 const board = $("board");
 
-function arrowTarget(event) {
+function annotationTarget(event) {
   const square = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sq");
-  const target = board.contains(square) ? square.dataset.square : null;
-  return target === state.arrowDrag.origin ? null : target;
+  return square && board.contains(square) ? square.dataset.square : null;
+}
+
+function annotationColor(event) {
+  const red = event.ctrlKey || event.shiftKey;
+  if (event.altKey) return red ? "orange" : "blue";
+  return red ? "red" : "green";
 }
 
 board.addEventListener("contextmenu", (event) => event.preventDefault());
 board.addEventListener("pointerdown", (event) => {
-  if (event.button === 0 && (state.arrows.size || state.arrowDrag)) clearArrows();
+  if (event.button === 0) clearAnnotations();
   if (event.button !== 2 || !state.selectedId) return;
   const origin = event.target.closest(".sq")?.dataset.square;
   if (!origin) return;
   event.preventDefault();
   board.setPointerCapture(event.pointerId);
-  state.arrowDrag = { pointerId: event.pointerId, origin, target: null };
+  state.annotationDrag = { pointerId: event.pointerId, origin, target: origin, color: annotationColor(event) };
+  renderAnnotations();
 });
 board.addEventListener("pointermove", (event) => {
-  const drag = state.arrowDrag;
+  const drag = state.annotationDrag;
   if (drag?.pointerId !== event.pointerId) return;
-  const target = arrowTarget(event);
+  const target = annotationTarget(event);
   if (target === drag.target) return;
   drag.target = target;
-  renderArrows();
+  renderAnnotations();
 });
 board.addEventListener("pointerup", (event) => {
-  const drag = state.arrowDrag;
+  const drag = state.annotationDrag;
   if (drag?.pointerId !== event.pointerId) return;
-  const target = arrowTarget(event);
+  const target = annotationTarget(event);
   if (target) {
-    const arrow = drag.origin + target;
-    if (!state.arrows.delete(arrow)) state.arrows.add(arrow);
+    const key = drag.origin + target;
+    if (state.annotations.get(key) === drag.color) state.annotations.delete(key);
+    else state.annotations.set(key, drag.color);
   }
-  state.arrowDrag = null;
-  renderArrows();
+  state.annotationDrag = null;
+  renderAnnotations();
 });
 board.addEventListener("lostpointercapture", (event) => {
-  if (state.arrowDrag?.pointerId !== event.pointerId) return;
-  state.arrowDrag = null;
-  renderArrows();
+  if (state.annotationDrag?.pointerId !== event.pointerId) return;
+  state.annotationDrag = null;
+  renderAnnotations();
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") clearAnnotations();
 });
 
 $("flip").addEventListener("click", () => {
-  state.arrowDrag = null;
+  state.annotationDrag = null;
   state.flipped = !state.flipped;
   localStorage.setItem("flagfall.flipped", String(state.flipped));
   buildBoard();

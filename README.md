@@ -16,7 +16,7 @@ uv run --locked python chess_live.py --serve
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
 
-On either viewer, right-click and drag between squares to draw an arrow. Draw the same arrow again to remove it, or left-click the board to clear all arrows. Annotations stay in your browser and clear when the position changes.
+In either browser viewer, right-click a square to highlight it, or right-click and drag between squares to draw an arrow. Green is the default. Hold `Ctrl` or `Shift` for red, `Alt` for blue, or combine them for orange. Repeat a mark in the same color to remove it. Left-click the board or press `Esc` to clear all marks. Annotations stay in your browser and clear when the position changes.
 
 The default command follows the whole event, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
 
