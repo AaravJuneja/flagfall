@@ -1,0 +1,19 @@
+name = "flagfall"
+main = "worker.js"
+compatibility_date = "2026-12-07"
+workers_dev = false
+preview_urls = false
+
+routes = [{ pattern = "chess.squeakyfiddlepro.me", custom_domain = true }]
+
+[assets]
+directory = "web"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "FEED"
+class_name = "Feed"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Feed"]

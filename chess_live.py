@@ -9,15 +9,18 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import aiohttp
 import chess.engine
 import chess.pgn
 import psutil
 
-from viewer import Viewer, serve
+from viewer import Viewer, publish, serve
 
 LICHESS = "https://lichess.org"
+MASTERS_URL = "https://explorer.lichess.org/masters"
+USER_AGENT = "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"
 WORLD_CHAMPIONSHIP = "qfkdt8mn"
 DEFAULT_ENGINE = Path(__file__).resolve().parent / ".engine" / "stockfish"
 PGN_OPTIONS = {"clocks": "true", "comments": "false"}
@@ -78,6 +81,7 @@ def snapshot(game):
         "moves": moves,
         "clocks": clocks,
         "lines": [],
+        "masters": None,
         "analysis_state": "paused",
         "received_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
@@ -114,6 +118,7 @@ def format_lines(board, searches):
             "eval": value,
             "depth": info.get("depth"),
             "move": board.san(pv[0]) if pv else None,
+            "uci": pv[0].uci() if pv else None,
             "pv": board.variation_san(pv[:10]),
         })
     return lines
@@ -126,28 +131,41 @@ async def analyse(engine, board, game_id, args, publish):
         return
     limit = chess.engine.Limit(time=args.seconds) if args.seconds is not None else None
     search = await asyncio.wait_for(engine.analysis(board, limit, multipv=count, game=game_id), timeout=15)
-    last_report = float("-inf")
-    loop = asyncio.get_running_loop()
     timeout = args.seconds + 15 if args.seconds is not None else None
+    iteration = []
+    completed = []
+    depth = 0
     with search:
         async with asyncio.timeout(timeout):
             async for info in search:
-                if limit is not None or info.get("multipv", 1) != count or "pv" not in info:
+                level = info.get("depth", 0)
+                if (level <= depth or "pv" not in info or "score" not in info
+                        or info.get("lowerbound") or info.get("upperbound")):
                     continue
-                now = loop.time()
-                if now - last_report >= 1:
-                    publish(format_lines(board, search.multipv), "searching")
-                    last_report = now
-            publish(format_lines(board, search.multipv), "complete")
+                rank = info.get("multipv", 1)
+                if rank == 1:
+                    iteration = [info]
+                elif iteration and len(iteration) == rank - 1 and iteration[0]["depth"] == level:
+                    iteration.append(info)
+                if len(iteration) == count and iteration[-1]["depth"] == level:
+                    depth = level
+                    completed = format_lines(board, iteration)
+                    if limit is None:
+                        publish(completed, "searching")
+            publish(completed or format_lines(board, search.multipv), "complete")
 
 
 def print_lines(position, lines):
     if lines:
         print(f"  Game {position['round']} after {position['last_move'] or 'the start'}:", flush=True)
+    masters = position.get("masters")
     for rank, line in enumerate(lines, start=1):
         rank_label = "Best" if rank == 1 else str(rank)
         depth = f" (depth {line['depth']})" if line["depth"] is not None else ""
-        print(f"    {rank_label:>4}  {line['eval']}{depth}  {line['pv']}", flush=True)
+        share = ""
+        if masters and line.get("uci") in masters["moves"]:
+            share = f" | Masters {play_rate(masters['moves'][line['uci']]['games'], masters['games'])}"
+        print(f"    {rank_label:>4}  {line['eval']}{depth}  {line['pv']}{share}", flush=True)
 
 
 async def pgn_frames(response):
@@ -175,6 +193,65 @@ def retry_seconds(value):
             return max(60, (until - datetime.now(UTC)).total_seconds())
         except (TypeError, ValueError):
             return 60
+
+
+def game_count(stats):
+    return stats["white"] + stats["draws"] + stats["black"]
+
+
+def play_rate(count, total):
+    share = count / total
+    return "<0.1%" if 0 < share < 0.001 else f"{share:.1%}"
+
+
+class MastersExplorer:
+    def __init__(self, client):
+        self.client = client
+        self.cache = {}
+        self.lock = asyncio.Lock()
+        self.retry_at = 0
+
+    async def lookup(self, board):
+        # The first four FEN fields identify a position, including castling and en passant.
+        fen = " ".join(board.fen().split()[:4])
+        async with self.lock:
+            if fen in self.cache:
+                return self.cache[fen]
+            loop = asyncio.get_running_loop()
+            if loop.time() < self.retry_at:
+                return None
+            try:
+                params = {"fen": fen, "moves": board.legal_moves.count(), "topGames": 0}
+                async with self.client.get(MASTERS_URL, params=params) as response:
+                    if response.status == 429:
+                        self.retry_at = loop.time() + retry_seconds(response.headers.get("Retry-After"))
+                    response.raise_for_status()
+                    data = await response.json()
+                total = game_count(data)
+                moves = {}
+                for entry in sorted(data["moves"], key=game_count, reverse=True):
+                    # Explorer uses king-to-rook notation for castling, unlike standard Stockfish UCI.
+                    move = board.parse_uci(entry["uci"])
+                    moves[move.uci()] = {"move": board.san(move), "games": game_count(entry)}
+            except (aiohttp.ClientError, TimeoutError, KeyError, TypeError, ValueError) as error:
+                diagnostic(f"Masters explorer unavailable: {error or 'request timed out'}")
+                return None
+            result = {"games": total, "moves": moves}
+            self.cache[fen] = result
+            return result
+
+
+async def publish_masters(explorer, viewer, board, game_id):
+    masters = await explorer.lookup(board)
+    current = viewer.games[game_id]
+    if masters is None or current["fen"] != board.fen():
+        return
+    viewer.set_game({**current, "masters": masters})
+    total = masters["games"]
+    popular = list(masters["moves"].values())[:3]
+    moves = ", ".join(f"{move['move']} {play_rate(move['games'], total)}" for move in popular)
+    label = f"  Game {current['round']} Masters ({total:,} games)"
+    print(f"{label}: {moves}" if moves else label, flush=True)
 
 
 async def live_frames(client, path, viewer):
@@ -212,18 +289,18 @@ async def live_frames(client, path, viewer):
         delay = min(delay * 2, 60)
 
 
-async def watch(client, path, engine, args, viewer):
-    latest = {}
+async def watch(client, path, engine, args, viewer, explorer=None):
+    histories = {}
+    lookups = {}
     active_id = None
     active_search = None
 
     async def search_position(board, game_id, move_history):
         def publish(lines, state):
-            history, current = latest[game_id]
-            if active_id != game_id or history != move_history:
+            if active_id != game_id or histories[game_id] != move_history:
                 return
+            current = viewer.games[game_id]
             updated = {**current, "lines": lines, "analysis_state": state}
-            latest[game_id] = (history, updated)
             viewer.set_game(updated)
             if lines != current["lines"]:
                 print_lines(updated, lines)
@@ -236,45 +313,54 @@ async def watch(client, path, engine, args, viewer):
                 board, position = snapshot(game)
                 game_id = position["id"]
                 move_history = (board.root().fen(), tuple(position["moves"]))
-                previous_history, previous = latest.get(game_id, (None, None))
-                if previous_history == move_history:
+                if histories.get(game_id) == move_history:
+                    previous = viewer.games[game_id]
                     if all(previous[key] == position[key] for key in (
                         "result", "clocks", "opening", "ratings", "titles"
                     )):
                         continue
                     position["lines"] = previous["lines"]
+                    position["masters"] = previous["masters"]
                     position["analysis_state"] = previous["analysis_state"]
                 else:
                     if active_search is not None and not active_search.done():
                         active_search.cancel()
                         if active_id != game_id:
-                            old_history, old_position = latest[active_id]
-                            paused = {**old_position, "analysis_state": "paused"}
-                            latest[active_id] = (old_history, paused)
-                            viewer.set_game(paused)
+                            viewer.set_game({**viewer.games[active_id], "analysis_state": "paused"})
                     active_id = game_id
                     position["analysis_state"] = "searching"
                     active_search = tasks.create_task(search_position(board, game_id, move_history))
-                latest[game_id] = (move_history, position)
+                    if explorer is not None:
+                        if game_id in lookups:
+                            lookups[game_id].cancel()
+                        lookups[game_id] = tasks.create_task(publish_masters(explorer, viewer, board, game_id))
+                histories[game_id] = move_history
                 viewer.set_game(position)
                 print_position(position)
 
 
-async def analyse_snapshot(viewer, engine, games, args):
+async def analyse_snapshot(viewer, engine, games, args, explorer):
     positions = [snapshot(game) for game in games]
     for _, position in positions:
         viewer.set_game(position)
         print_position(position)
-    if args.seconds is None:
-        positions = positions[-1:]
-    for board, position in positions:
-        viewer.set_game({**position, "analysis_state": "searching"})
+    async with asyncio.TaskGroup() as tasks:
+        if explorer is not None:
+            for board, position in positions:
+                tasks.create_task(publish_masters(explorer, viewer, board, position["id"]))
+        if args.seconds is None:
+            positions = positions[-1:]
+        for board, position in positions:
+            game_id = position["id"]
+            viewer.set_game({**viewer.games[game_id], "analysis_state": "searching"})
 
-        def publish(lines, state, position=position):
-            viewer.set_game({**position, "lines": lines, "analysis_state": state})
-            print_lines(position, lines)
+            def publish(lines, state, game_id=game_id):
+                current = viewer.games[game_id]
+                viewer.set_game({**current, "lines": lines, "analysis_state": state})
+                if lines != current["lines"]:
+                    print_lines(current, lines)
 
-        await analyse(engine, board, position["id"], args, publish)
+            await analyse(engine, board, game_id, args, publish)
 
 
 async def resolve_round(client, event_id, selection):
@@ -347,8 +433,17 @@ async def run(args):
         async with AsyncExitStack() as stack:
             if args.serve:
                 await stack.enter_async_context(serve(viewer, args.port))
+            if args.publish_url:
+                await stack.enter_async_context(publish(viewer, args.publish_url, os.environ["FLAGFALL_PUBLISH_TOKEN"]))
 
-            headers = {"User-Agent": "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"}
+            explorer = None
+            if not args.pgn and not args.no_explorer:
+                explorer_client = await stack.enter_async_context(aiohttp.ClientSession(
+                    headers={"User-Agent": USER_AGENT}, timeout=aiohttp.ClientTimeout(total=8),
+                ))
+                explorer = MastersExplorer(explorer_client)
+
+            headers = {"User-Agent": USER_AGENT}
             if token := os.environ.get("LICHESS_TOKEN"):
                 headers["Authorization"] = f"Bearer {token}"
             client = await stack.enter_async_context(aiohttp.ClientSession(
@@ -372,7 +467,7 @@ async def run(args):
                     path = f"/api/stream/broadcast/round/{round_id}.pgn"
                 else:
                     path = f"/api/stream/broadcast/tour/{args.event}.pgn"
-                await watch(client, path, engine, args, viewer)
+                await watch(client, path, engine, args, viewer, explorer)
                 return
 
             games = list(parse_games(pgn))
@@ -380,8 +475,8 @@ async def run(args):
                 message = "No games have been published for this snapshot yet."
                 viewer.set_status("offline", message)
                 diagnostic(message)
-            await analyse_snapshot(viewer, engine, games, args)
-            if args.serve:
+            await analyse_snapshot(viewer, engine, games, args, explorer)
+            if args.serve or args.publish_url:
                 await asyncio.Event().wait()
     finally:
         transport.close()
@@ -409,12 +504,14 @@ def main():
     source.add_argument("--pgn", type=Path, help="analyse game positions from a local PGN")
     parser.add_argument("--once", action="store_true", help="fetch a single PGN snapshot instead of streaming")
     parser.add_argument("--serve", action="store_true", help="also show the feed in a local browser")
+    parser.add_argument("--publish-url", help="publish analysis to an HTTPS Flagfall Worker /publish endpoint")
     parser.add_argument("--port", type=positive_int, default=8765, help="browser viewer port (default: 8765)")
     parser.add_argument("--engine", type=Path, default=DEFAULT_ENGINE, help="path to native Stockfish")
     parser.add_argument("--threads", type=positive_int, help="engine threads (default: available CPUs)")
     parser.add_argument("--hash", type=positive_int, help="hash in MiB (default: one eighth of available total RAM)")
     parser.add_argument("--seconds", type=positive_seconds, help="limit search time per position (default: continuous)")
     parser.add_argument("--multipv", type=positive_int, default=3, help="number of candidate lines (default: 3)")
+    parser.add_argument("--no-explorer", action="store_true", help="skip Lichess Masters database lookups")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
     args = parser.parse_args()
     args.engine = args.engine.expanduser().resolve()
@@ -424,6 +521,16 @@ def main():
         parser.error("--round must be an 8-character Lichess ID or a game number")
     if args.port > 65535:
         parser.error("--port must be at most 65535")
+    if args.publish_url:
+        try:
+            url = urlsplit(args.publish_url)
+        except ValueError as error:
+            parser.error(f"Invalid --publish-url: {error}")
+        if (url.scheme != "https" or not url.hostname or url.username is not None or
+                url.path != "/publish" or url.query or url.fragment):
+            parser.error("--publish-url must be an HTTPS /publish URL without credentials, query, or fragment")
+        if not os.environ.get("FLAGFALL_PUBLISH_TOKEN"):
+            parser.error("--publish-url requires FLAGFALL_PUBLISH_TOKEN")
     exit_code = 0
     try:
         try:

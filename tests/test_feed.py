@@ -1,9 +1,11 @@
 import asyncio
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
-from chess_live import parse_games, pgn_frames, snapshot, watch
+import chess
+
+from chess_live import MastersExplorer, parse_games, pgn_frames, snapshot, watch
 from viewer import Viewer
 
 START = '[Event "Test"]\n[White "Gukesh D"]\n[Black "Sindarov, Javokhir"]\n\n'
@@ -30,6 +32,23 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(position["moves"], ["e4", "e5", "Nf3"])
         self.assertEqual(position["clocks"], {"white": 7199, "black": 7198})
         self.assertEqual([move.uci() for move in board.move_stack], ["e2e4", "e7e5", "g1f3"])
+
+    async def test_masters_castling_matches_stockfish_uci_and_reuses_position(self):
+        board = chess.Board("r3k2r/ppp2ppp/2n5/3pp3/3PP3/2N5/PPP2PPP/R3K2R w KQkq - 0 7")
+        client = MagicMock()
+        response = client.get.return_value.__aenter__.return_value
+        response.raise_for_status = MagicMock()
+        response.json = AsyncMock(return_value={
+            "white": 8, "draws": 4, "black": 3,
+            "moves": [{"uci": "e1h1", "white": 3, "draws": 3, "black": 2}],
+        })
+        explorer = MastersExplorer(client)
+        first = await explorer.lookup(board)
+        board.fullmove_number += 1
+        again = await explorer.lookup(board)
+        self.assertEqual(first, {"games": 15, "moves": {"e1g1": {"move": "O-O", "games": 8}}})
+        self.assertEqual(again, first)
+        client.get.assert_called_once()
 
     async def test_a_new_move_replaces_an_unfinished_analysis(self):
         started = asyncio.Event()

@@ -1,8 +1,10 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+import sys
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import aiohttp
 from aiohttp import web
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -57,6 +59,41 @@ class Viewer:
 
 async def send_event(response, event, payload):
     await response.write(f"event: {event}\ndata: {json.dumps(payload)}\n\n".encode())
+
+
+async def publish_updates(viewer, url, token):
+    delay = 2
+    async with aiohttp.ClientSession(
+        headers={"Authorization": f"Bearer {token}"}, timeout=aiohttp.ClientTimeout(total=10),
+    ) as client:
+        while True:
+            changed = viewer.changed
+            snapshot = {"status": viewer.status, "games": list(viewer.games.values())}
+            try:
+                async with client.post(url, json=snapshot, allow_redirects=False) as response:
+                    if response.status != 204:
+                        raise ValueError(f"HTTP {response.status}")
+            except (aiohttp.ClientError, TimeoutError, ValueError) as error:
+                print(f"Hosted viewer update failed: {error or 'request timed out'}", file=sys.stderr, flush=True)
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
+                continue
+            delay = 2
+            # Coalesce fast depth updates and send a heartbeat while the board is unchanged.
+            await asyncio.sleep(2)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), timeout=23)
+
+
+@asynccontextmanager
+async def publish(viewer, url, token):
+    task = asyncio.create_task(publish_updates(viewer, url, token))
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 async def index(_request):

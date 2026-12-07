@@ -1,0 +1,102 @@
+import { DurableObject } from "cloudflare:workers";
+
+const PUBLISH_TIMEOUT = 75_000;
+const encoder = new TextEncoder();
+const paused = { state: "publisher_offline", message: "Waiting for the local engine" };
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === "/publish") {
+      if (request.method !== "POST") return new Response(null, { status: 405 });
+      const received = encoder.encode(request.headers.get("Authorization") ?? "");
+      const expected = encoder.encode(`Bearer ${env.PUBLISH_TOKEN}`);
+      if (!env.PUBLISH_TOKEN || received.length !== expected.length ||
+          !crypto.subtle.timingSafeEqual(received, expected)) {
+        return new Response(null, { status: 401 });
+      }
+      return env.FEED.getByName("broadcast").fetch(request);
+    }
+    if (url.pathname === "/events") {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      return env.FEED.getByName("broadcast").fetch(request);
+    }
+    if (url.pathname.startsWith("/assets/")) url.pathname = url.pathname.slice("/assets".length);
+    return env.ASSETS.fetch(new Request(url, request));
+  },
+};
+
+function event(name, value) {
+  return `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
+}
+
+export class Feed extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.update = null;
+    this.listeners = new Set();
+    ctx.blockConcurrencyWhile(async () => {
+      this.update = await ctx.storage.get("latest");
+    });
+  }
+
+  async fetch(request) {
+    if (request.method === "POST") {
+      let payload;
+      try {
+        payload = await request.json();
+      } catch {
+        return new Response(null, { status: 400 });
+      }
+      if (typeof payload?.status?.state !== "string" || typeof payload.status.message !== "string" ||
+          !Array.isArray(payload.games) || payload.games.some((game) => typeof game?.id !== "string")) {
+        return new Response(null, { status: 400 });
+      }
+      const update = { ...payload, received: Date.now() };
+      await this.ctx.storage.put("latest", update);
+      this.update = update;
+      for (const notify of this.listeners) notify();
+      return new Response(null, { status: 204 });
+    }
+
+    let lastStatus;
+    const lastGames = new Map();
+    const listeners = this.listeners;
+    let resume;
+    let timer;
+    const wake = () => resume?.();
+    return new Response(new ReadableStream({
+      pull: async (controller) => {
+        const update = this.update;
+        const stale = !update || Date.now() - update.received >= PUBLISH_TIMEOUT;
+        const status = event("status", stale ? paused : update.status);
+        let chunk = status === lastStatus ? "" : status;
+        lastStatus = status;
+        for (const game of update?.games ?? []) {
+          const data = event("game", game);
+          if (lastGames.get(game.id) !== data) chunk += data;
+          lastGames.set(game.id, data);
+        }
+        if (!chunk) {
+          await new Promise((resolve) => {
+            resume = resolve;
+            listeners.add(wake);
+            timer = setTimeout(resolve, 15_000);
+          });
+          listeners.delete(wake);
+          clearTimeout(timer);
+          resume = null;
+          chunk = ": keepalive\n\n";
+        }
+        if (controller.desiredSize !== null) controller.enqueue(encoder.encode(chunk));
+      },
+      cancel() {
+        listeners.delete(wake);
+        clearTimeout(timer);
+        wake();
+      },
+    }), {
+      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform" },
+    });
+  }
+}
