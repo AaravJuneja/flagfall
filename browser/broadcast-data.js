@@ -9,9 +9,14 @@ import { setupPosition } from "chessops/variant";
 
 const LICHESS = "https://lichess.org";
 const STOCKFISH_ONLINE = "https://stockfish.online";
+const TABLEBASE = "https://tablebase.lichess.ovh";
 const MIN_RETRY = 60_000;
-const ONLINE_DEPTH = 12;
+// Stockfish Online accepts depths below 16.
+const ONLINE_DEPTH = 15;
 const ANALYSIS_INTERVAL = 12_000;
+// Remote searches of the live position keep deepening, so check them again.
+const LIVE_TTL = 30_000;
+const ALTERNATIVE_PLIES = 10;
 const ID = /^[A-Za-z0-9]{8}$/;
 
 export function publicId(value) {
@@ -101,6 +106,9 @@ class Provider {
 
 const lichess = new Provider(LICHESS);
 const stockfish = new Provider(STOCKFISH_ONLINE);
+const tablebase = new Provider(TABLEBASE);
+// Flagfall's Worker relays Sesse's championship analysis from the same origin.
+const sesse = new Provider("");
 
 export async function directory(page = 1) {
   return lichess.request(`/api/broadcast/top?page=${page}`, { ttl: 60_000 });
@@ -114,7 +122,7 @@ export async function getRoundInfo(id) {
   return lichess.request(`/api/broadcast/-/-/${id}`, { ttl: 60_000 });
 }
 
-function snapshot({ headers, moves }, receivedAt, publicGameId) {
+function snapshot({ headers, moves }, receivedAt, publicGameId, urlIds) {
   const start = startingPosition(headers);
   if (start.isErr || headers.get("White") === "?" || headers.get("Black") === "?") return null;
   const pos = start.unwrap();
@@ -150,7 +158,9 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
   const variant = /960|fischer|^wild\//i.test(name) ? "chess960" : lichessVariant(pos.rules);
   const url = headers.get("GameURL");
   return {
-    id: publicGameId ?? url?.split("/").at(-1) ?? [headers.get("Round"), headers.get("White"), headers.get("Black")].join("/"),
+    // The championship publisher keys games by their full URL.
+    id: publicGameId ?? (urlIds ? url : url?.split("/").at(-1)) ??
+      [headers.get("Round"), headers.get("White"), headers.get("Black")].join("/"),
     event: headers.get("BroadcastName") ?? headers.get("Event"),
     round: headers.get("Round"),
     white: headers.get("White"),
@@ -177,20 +187,20 @@ function snapshot({ headers, moves }, receivedAt, publicGameId) {
   };
 }
 
-export function parseGames(pgn, gameId) {
+export function parseGames(pgn, gameId, urlIds = false) {
   const games = new Map();
   const now = new Date().toISOString();
   new PgnParser((raw, error) => {
     if (error) throw error;
-    const game = snapshot(raw, now, gameId);
+    const game = snapshot(raw, now, gameId, urlIds);
     if (game) games.set(game.id, game);
   }).parse(pgn);
   return games;
 }
 
-export async function getRoundGames(id, signal) {
+export async function getRoundGames(id, signal, { urlIds = false } = {}) {
   const pgn = await lichess.request(`/api/broadcast/round/${id}.pgn?clocks=true&comments=false`, { read: "text", signal });
-  return parseGames(pgn);
+  return parseGames(pgn, undefined, urlIds);
 }
 
 export async function getPublicGame(id, signal) {
@@ -262,6 +272,19 @@ function scoreText(mate, cp) {
   return Number.isFinite(cp) ? `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}` : null;
 }
 
+function moveUci(pos, move) {
+  const side = castlingSide(pos, move);
+  return makeUci(side ? { ...move, to: kingCastlesTo(pos.turn, side) } : move);
+}
+
+function variationLine(pos, variation, evaluation, depth) {
+  if (!variation.length || !evaluation) return null;
+  return {
+    eval: evaluation, depth, move: makeSan(pos, variation[0]), uci: moveUci(pos, variation[0]),
+    pv: makeSanVariation(pos, variation),
+  };
+}
+
 function formatLine(pos, { moves, mate, cp }, depth, moveLimit) {
   if (typeof moves !== "string" || (!Number.isFinite(mate) && !Number.isFinite(cp))) return null;
   const position = pos.clone();
@@ -272,8 +295,132 @@ function formatLine(pos, { moves, mate, cp }, depth, moveLimit) {
     variation.push(move);
     position.play(move);
   }
-  if (!variation.length) return null;
-  return { eval: scoreText(mate, cp), depth, move: makeSan(pos, variation[0]), pv: makeSanVariation(pos, variation) };
+  return variationLine(pos, variation, scoreText(mate, cp), depth);
+}
+
+function sanLine(pos, sans, evaluation, depth, moveLimit) {
+  if (!Array.isArray(sans)) return null;
+  const position = pos.clone();
+  const variation = [];
+  for (const san of sans.slice(0, moveLimit)) {
+    const move = typeof san === "string" && parseSan(position, san);
+    if (!move) break;
+    variation.push(move);
+    position.play(move);
+  }
+  return variationLine(pos, variation, evaluation, depth);
+}
+
+// Sesse reports White's view: M/m are mates for White/Black, T/t tablebase wins, d a tablebase draw.
+function sesseEval([kind, value] = []) {
+  if (kind === "cp" && Number.isFinite(value)) return scoreText(undefined, value);
+  if ((kind === "M" || kind === "m") && Number.isFinite(value)) return `#${kind === "M" ? "+" : "-"}${value}`;
+  if (kind === "T" || kind === "t") return kind === "T" ? "TB 1-0" : "TB 0-1";
+  return kind === "d" ? "0.00" : null;
+}
+
+function sesseRank([kind, value] = []) {
+  const scale = { M: 1e6, T: 1e5, m: -1e6, t: -1e5 }[kind];
+  if (scale) return scale - Math.sign(scale) * value;
+  return kind === "cp" ? value : 0;
+}
+
+const samePosition = (a, b) => a?.split(" ", 4).join(" ") === b?.split(" ", 4).join(" ");
+
+async function sesseAnalysis(pos, game, signal) {
+  let data;
+  try {
+    data = await sesse.request("/sesse", { ttl: 15_000, signal });
+    if (!samePosition(data.fen, game.fen)) {
+      // Sesse keeps its analysis of earlier positions under the move number and FEN.
+      const query = new URLSearchParams({ ply: game.moves?.length ?? 0, fen: game.fen });
+      data = await sesse.request(`/sesse?${query}`, { ttl: 600_000, signal });
+    }
+  } catch (error) {
+    // The local viewer has no relay, and Sesse has no file for unanalysed positions.
+    if (error.status === 404) return null;
+    throw error;
+  }
+  if (!samePosition(data.fen, game.fen)) return null;
+  const best = sanLine(pos, data.pv, sesseEval(data.score), data.depth);
+  if (!best) return null;
+  const side = pos.turn === "white" ? 1 : -1;
+  const alternatives = data.lines
+    .sort((a, b) => side * (sesseRank(b.score) - sesseRank(a.score)))
+    .map((line) => sanLine(pos, line.pv, sesseEval(line.score), line.depth, ALTERNATIVE_PLIES))
+    .filter(Boolean);
+  return { provider: "Sesse", best, alternatives };
+}
+
+async function cloudAnalysis(pos, game, multiPv, signal) {
+  const query = new URLSearchParams({ fen: game.fen, multiPv, variant: game.variant });
+  let data;
+  try {
+    data = await lichess.request(`/api/cloud-eval?${query}`, { signal });
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+  const lines = [];
+  for (const pv of data.pvs) {
+    const line = formatLine(pos, pv, data.depth, lines.length ? ALTERNATIVE_PLIES : undefined);
+    if (line) lines.push(line);
+  }
+  return lines.length ? { provider: "Lichess cloud", best: lines[0], alternatives: lines.slice(1) } : null;
+}
+
+const TB_OUTCOME = {
+  win: 1, "syzygy-win": 1, "maybe-win": 1, loss: -1, "syzygy-loss": -1, "maybe-loss": -1,
+  draw: 0, "cursed-win": 0, "blessed-loss": 0,
+};
+
+// Lichess's tablebase covers standard positions with up to seven pieces and no castling rights.
+async function tablebaseAnalysis(pos, game, signal) {
+  if (game.variant !== "standard" || pos.board.occupied.size() > 7 || !pos.castles.castlingRights.isEmpty()) return null;
+  const data = await tablebase.request(`/standard?${new URLSearchParams({ fen: game.fen })}`, { signal });
+  if (TB_OUTCOME[data.category] === undefined) return null;
+  const lines = [];
+  for (const entry of data.moves) {
+    // Each move's category is from the opponent's side after the move.
+    const outcome = -TB_OUTCOME[entry.category];
+    const move = parseUci(entry.uci);
+    if (Number.isNaN(outcome) || !move || !pos.isLegal(move)) continue;
+    const white = (pos.turn === "white") === (outcome > 0);
+    const evaluation = outcome === 0 ? "0.00" : Number.isFinite(entry.dtm)
+      ? `#${white ? "+" : "-"}${Math.ceil((Math.abs(entry.dtm) + 1) / 2)}`
+      : white ? "TB 1-0" : "TB 0-1";
+    lines.push(variationLine(pos, [move], evaluation, null));
+    if (lines.length === 3) break;
+  }
+  return lines.length ? { provider: "Lichess tablebase", best: lines[0], alternatives: lines.slice(1), exact: true } : null;
+}
+
+async function onlineAnalysis(pos, game, signal) {
+  if (game.variant !== "standard") return null;
+  const query = new URLSearchParams({ fen: game.fen, depth: ONLINE_DEPTH });
+  const data = await stockfish.request(`/api/s/v2.php?${query}`, { signal });
+  const cp = Number.isFinite(data.evaluation) ? data.evaluation * 100 : undefined;
+  const best = data.success && formatLine(pos, { moves: data.continuation, mate: data.mate, cp }, ONLINE_DEPTH);
+  return best ? { provider: "Stockfish Online", best, alternatives: [] } : null;
+}
+
+// The deepest best line wins. Alternatives come from the deepest source that has any.
+function combine(found) {
+  const exact = found.find((entry) => entry.exact);
+  if (exact) {
+    const engine = found.filter((entry) => !entry.exact && entry.best.move === exact.best.move)
+      .sort((a, b) => b.best.depth - a.best.depth)[0];
+    const best = engine ? { ...exact.best, pv: engine.best.pv } : exact.best;
+    return { lines: [best, ...exact.alternatives], provider: exact.provider };
+  }
+  const [top] = [...found].sort((a, b) => (b.best.depth ?? 0) - (a.best.depth ?? 0));
+  if (!top) return null;
+  const depthOf = (entry) => Math.min(...entry.alternatives.map((line) => line.depth ?? 0));
+  const others = found.filter((entry) => entry.alternatives.some((line) => line.move !== top.best.move))
+    .sort((a, b) => depthOf(b) - depthOf(a))[0];
+  const alternatives = (others?.alternatives ?? []).filter((line) => line.move !== top.best.move).slice(0, 2)
+    .map((line) => (others.provider === top.provider ? line : { ...line, provider: others.provider }));
+  return { lines: [top.best, ...alternatives], provider: top.provider };
 }
 
 const analyses = new Map();
@@ -284,44 +431,53 @@ export function analysisKey(game) {
 }
 
 export function cachedAnalysis(game) {
-  return analyses.get(analysisKey(game));
+  const cached = analyses.get(analysisKey(game));
+  return cached && !(cached.until <= Date.now()) ? cached : undefined;
 }
 
 export function analysisDelay() {
   return Math.max(0, nextAnalysis - Date.now());
 }
 
-export async function evaluate(game, signal, fallback = false) {
+// `fallback` asks Stockfish Online for one line. `deep` checks every free source, including Sesse
+// and Flagfall's own saved lines, and falls back to Stockfish Online automatically.
+export async function evaluate(game, signal, { fallback = false, deep = false } = {}) {
   const key = analysisKey(game);
-  const cached = analyses.get(key);
+  const cached = cachedAnalysis(game);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
   signal.throwIfAborted();
   nextAnalysis = Date.now() + ANALYSIS_INTERVAL;
 
   const pos = parseFen(game.fen).chain((setup) => setupPosition(lichessRules(game.variant), setup)).unwrap();
-  let result;
-  if (fallback && game.variant === "standard") {
-    const query = new URLSearchParams({ fen: game.fen, depth: ONLINE_DEPTH });
-    const data = await stockfish.request(`/api/s/v2.php?${query}`, { signal });
-    const cp = Number.isFinite(data.evaluation) ? data.evaluation * 100 : undefined;
-    const line = data.success && formatLine(pos, { moves: data.continuation, mate: data.mate, cp }, ONLINE_DEPTH);
-    if (!line) throw new Error("No Stockfish Online evaluation");
-    result = { state: "cloud_complete", lines: [line], provider: "Stockfish Online" };
-  } else {
-    const query = new URLSearchParams({ fen: game.fen, multiPv: 3, variant: game.variant });
-    try {
-      const data = await lichess.request(`/api/cloud-eval?${query}`, { signal });
-      const lines = [];
-      for (const pv of data.pvs) {
-        const line = formatLine(pos, pv, data.depth, lines.length ? 10 : undefined);
-        if (line) lines.push(line);
-      }
-      if (lines.length) result = { state: "cloud_complete", lines, provider: "Lichess cloud" };
-    } catch (error) {
-      if (error.status !== 404) throw error;
-    }
-    result ??= { state: "cloud_missing", lines: [] };
+  const sources = fallback ? [onlineAnalysis(pos, game, signal)] : [
+    tablebaseAnalysis(pos, game, signal),
+    cloudAnalysis(pos, game, 3, signal),
+    ...(deep ? [cloudAnalysis(pos, game, 1, signal), sesseAnalysis(pos, game, signal)] : []),
+  ];
+  const settled = await Promise.allSettled(sources);
+  signal.throwIfAborted();
+  const found = settled.map((entry) => entry.status === "fulfilled" && entry.value).filter(Boolean);
+  const local = (game.local_lines ?? []).filter((line) => line?.move && line.eval);
+  if (deep && local.length) {
+    found.push({ provider: "Flagfall Stockfish", best: local[0], alternatives: local.slice(1) });
   }
+  const failures = settled.filter((entry) => entry.status === "rejected").map((entry) => entry.reason);
+  if (deep && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
+    try {
+      const online = await onlineAnalysis(pos, game, signal);
+      if (online) found.push(online);
+    } catch (error) {
+      if (signal.aborted) throw error;
+      failures.push(error);
+    }
+  }
+  const combined = combine(found);
+  if (!combined && failures.length) throw failures.find((error) => error.status === 429) ?? failures[0];
+  if (fallback && !combined) throw new Error("No Stockfish Online evaluation");
+
+  const result = combined ? { state: "cloud_complete", ...combined } : { state: "cloud_missing", lines: [] };
+  // A deep check of the live position is repeated, since the sources keep searching.
+  if (deep && !game.reviewing) result.until = Date.now() + LIVE_TTL;
   analyses.set(key, result);
   return result;
 }

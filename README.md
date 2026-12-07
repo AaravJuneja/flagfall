@@ -58,7 +58,7 @@ Right-click a square to highlight it, or right-click and drag between squares to
 
 ### Reviewing a game
 
-Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game. In review, each clock shows that player's last recorded time at or before the viewed position and stays frozen. Flagfall shows the saved best move and evaluation when available, then checks Lichess cloud for up to three lines. **Run free analysis** covers uncached standard positions. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns.
+Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game. In review, each clock shows that player's last recorded time at or before the viewed position and stays frozen. Flagfall shows the saved best move and evaluation when available, then checks the remote sources described under [Remote analysis](#remote-analysis). **Run free analysis** covers uncached standard positions. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns.
 
 ### Move labels and accuracy
 
@@ -76,7 +76,19 @@ Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates th
 
 Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship.
 
-These games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. For an uncached standard position, **Run free analysis** requests a depth-12 line from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Ordinary online games can be analysed once they finish.
+These games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) when available. Standard positions with seven or fewer pieces and no castling rights use the exact result from the [Lichess tablebase](https://lichess.org/api#tag/tablebase). For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Ordinary online games can be analysed once they finish.
+
+### Remote analysis
+
+For the championship, the browser takes the deepest line available from these free sources:
+
+- [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live analysis of the match on a 64-core server, including its saved analysis of earlier positions. The Worker relays it at `/sesse` and caches it at the edge for 15 seconds (10 minutes for earlier positions), so the number of viewers doesn't add load. Flagfall uses it only when Sesse's position matches the board.
+- Lichess cloud, checking both its one-line and three-line entries, which can differ in depth.
+- The Lichess tablebase, whose exact result takes priority in endgames it covers.
+- The last lines and saved evaluations from your local engine.
+- Stockfish Online at depth 15, requested automatically when nothing else reaches that depth.
+
+The best move comes from the deepest source, and the alternatives from the deepest source that has them. Each line notes its depth and source when they differ. The live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
 
 ## Deploying
 
@@ -100,7 +112,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
 - **Hosted viewer:** the Worker serves the browser files. One SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser.
-- **When the publisher stops:** the site keeps the last board and marks the engine offline. Hosted updates are batched to fit the Worker's daily request allowance; Stockfish's search does not wait for them.
+- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship's current round from Lichess itself, checking about every 30 seconds, and shows [remote analysis](#remote-analysis). Evaluations your engine saved for earlier moves are kept. When the publisher returns, the viewer switches back to it. Hosted updates are batched to fit the Worker's daily request allowance; Stockfish's search does not wait for them.
 
 ## Feed and engine choices
 

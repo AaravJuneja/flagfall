@@ -38,6 +38,9 @@ const state = {
 };
 const cloudEvals = new Map();
 let broadcastApi = null;
+// While the championship publisher is offline, the browser follows Lichess itself.
+// Games the relay still sends are kept aside for their saved evaluations.
+const mirror = { active: false, starting: false, retained: new Map() };
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -88,12 +91,17 @@ function clockTime(date) {
 }
 
 function displayEval(text) {
-  return String(text ?? "").replace(/-/g, "\u2212");
+  return String(text ?? "").replace(/^(#?)-/, "$1\u2212");
 }
+
+// A tablebase win without a known mate distance: "TB 1-0" or "TB 0-1".
+const TABLEBASE_WIN = /^TB (1-0|0-1)$/;
 
 // Engine evaluations are read from White's point of view: "+0.45", "-1.20", "#3", "#-2".
 function whiteShare(text) {
   const raw = String(text ?? "").trim();
+  const won = raw.match(TABLEBASE_WIN);
+  if (won) return won[1] === "1-0" ? 1 : 0;
   const mate = raw.match(/^[#M]\s*([+-]?)(\d+)|^([+-])[#M](\d+)/i);
   if (mate) return (mate[1] || mate[3]) === "-" ? 0 : 1;
   const value = Number.parseFloat(raw);
@@ -115,6 +123,9 @@ const winningChances = (cp) => 2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
 // "#+3" means White mates; "#-0" means White has been mated.
 function parseScore(text) {
   const raw = String(text ?? "");
+  // Treat a tablebase win as decisive, like the ±10 pawn cap Lichess applies to scores.
+  const won = raw.match(TABLEBASE_WIN);
+  if (won) return { cp: won[1] === "1-0" ? 1000 : -1000, tablebase: true };
   const mate = raw.match(/^#([+-]?)(\d+)$/);
   if (mate) return { mate: Number(mate[2]), white: mate[1] !== "-" };
   const pawns = Number.parseFloat(raw);
@@ -223,7 +234,7 @@ function pgnClock(seconds) {
 
 function pgnEval(text) {
   const score = parseScore(text);
-  if (!score || score.mate === 0) return null;
+  if (!score || score.mate === 0 || score.tablebase) return null;
   return score.mate === undefined ? (score.cp / 100).toFixed(2) : `#${score.white ? "" : "-"}${score.mate}`;
 }
 
@@ -529,7 +540,7 @@ function renderClocks(game = state.games.get(state.selectedId)) {
 
 function renderEval(game) {
   const top = game?.lines?.[0];
-  $("evalbar-white").parentElement.dataset.unknown = String((browseMode || Boolean(game?.reviewing)) && !top);
+  $("evalbar-white").parentElement.dataset.unknown = String((browseMode || mirror.active || Boolean(game?.reviewing)) && !top);
   const share = top ? whiteShare(top.eval) : 0.5;
   $("evalbar-white").style.transform = `scaleY(${share.toFixed(3)})`;
 }
@@ -602,7 +613,9 @@ function renderLines(game) {
 
   const depths = lines.map((line) => line.depth).filter((d) => typeof d === "number");
   const depth = depths.length ? Math.max(...depths) : null;
-  $("engine-meta").textContent = game.provider && depth ? `Depth ${depth}, ${game.provider}` : engineMeta(searchState, depth);
+  const best = lines[0];
+  $("engine-meta").textContent = !game.provider || !best ? engineMeta(searchState, depth) :
+    typeof best.depth === "number" ? `Depth ${best.depth}, ${game.provider}` : `Exact, ${game.provider}`;
 
   if (!lines.length) {
     const text = game.analysis_message ?? EMPTY_LINES_TEXT[searchState] ?? "No engine lines for this position yet.";
@@ -627,8 +640,8 @@ function renderLines(game) {
           text: `Masters ${playRate(played.games, game.masters.games)}`,
           title: `${countFormat.format(played.games)} games`,
         }) : "",
-        typeof line.depth === "number" && line.depth !== depth
-          ? el("span", { class: "line-depth", text: `Depth ${line.depth}` })
+        typeof line.depth === "number" && (line.depth !== best.depth || line.provider)
+          ? el("span", { class: "line-depth", text: [`Depth ${line.depth}`, line.provider].filter(Boolean).join(", ") })
           : "",
       );
     }),
@@ -861,7 +874,7 @@ function leaveReview() {
   followMoves = true;
   clearAnnotations();
   if (broadcastApi) {
-    if (browseMode && state.selectedId) broadcastApi.choose(state.games.get(state.selectedId), false, true);
+    if ((browseMode || mirror.active) && state.selectedId) broadcastApi.choose(state.games.get(state.selectedId), false, true);
     else broadcastApi.cancelAnalysis();
   }
 }
@@ -891,7 +904,7 @@ async function review(ply) {
   if (state.ply !== Math.max(0, ply)) clearAnnotations();
   state.ply = Math.max(0, ply);
   state.review = {
-    fen: entry.fen, saved: line, lines: line ? [line] : [], analysis_state: "cloud_waiting",
+    fen: entry.fen, saved: line, lines: line ? [line] : [], local_lines: line ? [line] : [], analysis_state: "cloud_waiting",
     provider: line ? "Flagfall Stockfish" : undefined, analysis_message: undefined,
   };
   renderGame(false);
@@ -1036,6 +1049,8 @@ function loadBroadcasts() {
   broadcasts ??= import("./broadcasts.js").then(({ setupBroadcasts }) => setupBroadcasts({
     el,
     announce,
+    championship: !browseMode,
+    mirrorGames,
     selected: viewedGame,
     setContext(context) {
       Object.assign(state.context, context);
@@ -1139,6 +1154,61 @@ function onGame(game) {
   if (!previous || previous.result !== game.result) renderGames();
 }
 
+function mirrorGames(games) {
+  if (!mirror.active) return null;
+  for (const game of games.values()) {
+    const previous = state.games.get(game.id);
+    const saved = mirror.retained.get(game.id);
+    if (saved && saved.starting_fen === game.starting_fen && saved.moves.every((san, index) => san === game.moves[index])) {
+      game.evals = game.evals.map((value, ply) => saved.evals?.[ply] ?? value);
+      if (saved.fen === game.fen) {
+        game.local_lines = saved.lines;
+        game.masters = saved.masters;
+      }
+    }
+    if (previous?.fen === game.fen) {
+      const searching = ["searching", "restoring"].includes(previous.analysis_state);
+      Object.assign(game, {
+        lines: previous.lines, analysis_state: searching ? "paused" : previous.analysis_state,
+        analysis_message: previous.analysis_message, provider: previous.provider,
+        masters: game.masters ?? previous.masters,
+      });
+      if (previous.clocks.white === game.clocks.white && previous.clocks.black === game.clocks.black) {
+        game.clock_since = previous.clock_since ?? previous.received_at;
+      }
+    }
+    onGame(game);
+  }
+  return state.games.get(state.selectedId) ?? null;
+}
+
+async function startMirror() {
+  if (mirror.active || mirror.starting) return;
+  mirror.starting = true;
+  let api;
+  try {
+    api = await loadBroadcasts();
+  } catch {
+    return;
+  } finally {
+    mirror.starting = false;
+  }
+  if (state.status.state !== "publisher_offline" || mirror.active) return;
+  mirror.active = true;
+  mirror.retained = new Map(state.games);
+  api.startMirror();
+}
+
+function stopMirror() {
+  if (!mirror.active) return;
+  mirror.active = false;
+  broadcastApi?.stopMirror();
+  // Restore the relay's copies; it resends anything that changes.
+  for (const [id, game] of mirror.retained) state.games.set(id, game);
+  mirror.retained.clear();
+  select(state.pinned && state.games.has(state.selectedId) ? state.selectedId : latestGameId(), { pinned: state.pinned });
+}
+
 function parse(event) {
   try {
     return JSON.parse(event.data);
@@ -1161,17 +1231,26 @@ function connect() {
     const status = parse(event);
     if (!status) return;
     state.link = "open";
+    if (status.state === "publisher_offline") {
+      // The mirror reports its own status once it starts.
+      if (mirror.active) return;
+      startMirror();
+    } else {
+      stopMirror();
+    }
     state.status = status;
     renderLink();
     renderLines(viewedGame());
   });
   source.addEventListener("game", (event) => {
     const game = parse(event);
-    if (game && game.id) onGame(game);
+    if (!game?.id) return;
+    if (mirror.active) mirror.retained.set(game.id, game);
+    else onGame(game);
   });
   source.addEventListener("games", (event) => {
     const roster = parse(event);
-    if (!Array.isArray(roster)) return;
+    if (!Array.isArray(roster) || mirror.active) return;
     const ids = new Set(roster);
     let changed = false;
     for (const id of state.games.keys()) {

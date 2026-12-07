@@ -5,7 +5,7 @@ const encoder = new TextEncoder();
 const paused = { state: "publisher_offline", message: "Waiting for the local engine" };
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/publish") {
       if (request.method !== "POST") return new Response(null, { status: 405 });
@@ -21,9 +21,69 @@ export default {
       if (request.method !== "GET") return new Response(null, { status: 405 });
       return env.FEED.getByName("broadcast").fetch(request);
     }
+    if (url.pathname === "/sesse") {
+      if (request.method !== "GET") return new Response(null, { status: 405 });
+      return sesse(url, ctx);
+    }
     return env.ASSETS.fetch(request);
   },
 };
+
+const SESSE = "https://analysis.sesse.net";
+const FEN = /^[1-8pnbrqkPNBRQK/]{15,71} [wb] (?:-|[KQkqA-Ha-h]{1,4}) (?:-|[a-h][36]) \d{1,3} \d{1,4}$/;
+
+// Sesse's live analysis is shared by every viewer, so cache it at the edge
+// and pass on only the fields the browser reads.
+async function sesse(url, ctx) {
+  const ply = url.searchParams.get("ply");
+  const fen = url.searchParams.get("fen");
+  let path = "/analysis.pl";
+  let ttl = 15;
+  if (ply !== null || fen !== null) {
+    if (!/^\d{1,4}$/.test(ply ?? "") || !FEN.test(fen ?? "")) return new Response(null, { status: 400 });
+    path = `/history/move${Number(ply)}-${fen.replaceAll(" ", "_").replaceAll("/", "-")}.json`;
+    ttl = 600;
+  }
+  const key = new Request(`${url.origin}/sesse-cache${path}`);
+  const cached = await caches.default.match(key);
+  if (cached) return cached;
+
+  let upstream;
+  try {
+    upstream = await fetch(SESSE + path, {
+      headers: { "User-Agent": "Flagfall (+https://github.com/AaravJuneja/flagfall)" },
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    return new Response(null, { status: 502 });
+  }
+  let response;
+  if (upstream.status === 404) {
+    await upstream.body?.cancel();
+    response = new Response(null, { status: 404, headers: { "Cache-Control": "public, max-age=60" } });
+  } else if (upstream.ok) {
+    let data;
+    try {
+      data = await upstream.json();
+    } catch {
+      return new Response(null, { status: 502 });
+    }
+    const body = {
+      fen: data.position?.fen ?? null,
+      depth: Number(data.depth) || null,
+      score: data.score ?? null,
+      pv: data.pv ?? [],
+      lines: Object.values(data.refutation_lines ?? {}).map(({ depth, score, pv }) => ({ depth: Number(depth) || null, score, pv })),
+      engine: data.engine?.name ?? null,
+    };
+    response = Response.json(body, { headers: { "Cache-Control": `public, max-age=${ttl}` } });
+  } else {
+    await upstream.body?.cancel();
+    return new Response(null, { status: 502 });
+  }
+  ctx.waitUntil(caches.default.put(key, response.clone()));
+  return response;
+}
 
 function event(name, value) {
   return `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;

@@ -24,7 +24,7 @@ function waitText(time) {
   return `Next check at ${new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
 }
 
-export function setupBroadcasts({ el, present, selected, setAnalysis, setContext, setStatus, announce }) {
+export function setupBroadcasts({ el, present, mirrorGames, championship, selected, setAnalysis, setContext, setStatus, announce }) {
   let nextPage = 1;
   let loadingDirectory = false;
   const seen = new Set([CHAMPIONSHIP]);
@@ -34,6 +34,7 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
   let refreshTimer;
   let refreshAt = 0;
   let refreshing = false;
+  let refreshAgain = false;
   let analysisTimer;
   let analysis;
   let selectedKey;
@@ -151,7 +152,12 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
   }
 
   async function refresh() {
-    if (refreshing) return;
+    if (!source) return;
+    if (refreshing) {
+      // The mirror can restart while an earlier check is still running.
+      refreshAgain = true;
+      return;
+    }
     if (document.hidden) {
       refreshAt ||= Date.now();
       return;
@@ -162,6 +168,72 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }
     refreshAt = 0;
     refreshing = true;
+    try {
+      if (source.mirror) await refreshMirror(source);
+      else await refreshRound();
+    } finally {
+      refreshing = false;
+    }
+    if (refreshAgain) {
+      refreshAgain = false;
+      refresh();
+    }
+  }
+
+  // Without the local engine, follow the championship's current round from Lichess directly.
+  async function refreshMirror(current) {
+    let delay = REFRESH;
+    try {
+      const { rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
+      const round = rounds.find((entry) => entry.ongoing) ?? rounds.find((entry) => entry.id === defaultRoundId) ??
+        rounds.findLast((entry) => entry.finished) ?? rounds[0];
+      const next = rounds.find((entry) => !entry.finished && !entry.ongoing && entry !== round);
+      if (!round || source !== current) return;
+      if (round.ongoing || round.id !== current.round?.id) {
+        const games = await getRoundGames(round.id, undefined, { urlIds: true });
+        if (source !== current) return;
+        current.round = round;
+        const shown = mirrorGames(games);
+        if (shown) choose(shown, false, false, true);
+      } else {
+        const shown = selected();
+        if (shown) choose(shown, false, false, true);
+      }
+      if (round.ongoing) {
+        setStatus("connected", "Local engine offline. Following Lichess with remote analysis.");
+      } else if (next?.startsAt > Date.now()) {
+        setStatus("upcoming", `Local engine offline. ${next.name} starts ${dateTime(next.startsAt)}.`);
+        delay = next.startsAt - Date.now();
+      } else {
+        setStatus("offline", "Local engine offline. Showing the latest Lichess game.");
+        delay = next ? REFRESH : 10 * 60_000;
+      }
+    } catch (error) {
+      if (source !== current) return;
+      if (error.retryAt) delay = Math.max(REFRESH, error.retryAt - Date.now());
+      setStatus("reconnecting", error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` :
+        "Local engine offline, and Lichess didn't respond. Checking again shortly.");
+    }
+    if (source === current) scheduleRefresh(delay);
+  }
+
+  function startMirror() {
+    if (source?.mirror) return;
+    source = { mirror: true, round: null };
+    refreshAt = 0;
+    refresh();
+  }
+
+  function stopMirror() {
+    if (!source?.mirror) return;
+    source = null;
+    clearTimeout(refreshTimer);
+    refreshAt = 0;
+    selectedKey = null;
+    clearAnalysis();
+  }
+
+  async function refreshRound() {
     try {
       const games = source.game ? await getPublicGame(source.game) : await getRoundGames(source.round.id);
       const shown = present(games, source.board);
@@ -183,8 +255,6 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
         setStatus("reconnecting", error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` : "Lichess didn't respond. Checking again shortly.");
         scheduleRefresh(delay);
       }
-    } finally {
-      refreshing = false;
     }
   }
 
@@ -208,11 +278,12 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
       analysis = controller;
       if (fallback) updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: "Stockfish Online" });
       try {
-        const result = await evaluate(game, controller.signal, fallback);
+        // The championship always gets the deepest available remote analysis.
+        const result = await evaluate(game, controller.signal, { fallback, deep: championship && !fallback });
         updateAnalysis(game, result);
       } catch (error) {
         if (controller.signal.aborted) return;
-        const provider = fallback ? "Stockfish Online" : "Lichess cloud";
+        const provider = fallback ? "Stockfish Online" : championship ? "Remote analysis" : "Lichess cloud";
         if (error.status === 429) {
           updateAnalysis(game, { state: "cloud_paused", lines: [], provider, message: `${provider} asked for a pause. ${waitText(error.retryAt)}` });
           queueAnalysis(game, { delay: error.retryAt - Date.now(), fallback });
@@ -223,7 +294,8 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }, Math.min(wait, 2_147_483_647));
   }
 
-  function choose(game, fromClick = false, force = false) {
+  // `renew` checks the same position again once its cached remote analysis expires.
+  function choose(game, fromClick = false, force = false, renew = false) {
     const key = [game.id, analysisKey(game), game.public_game ? game.result : ""].join(" ");
     if (fromClick && !source.game) {
       source.board = game.id;
@@ -232,17 +304,19 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }
     // A refresh must not replace the analysis of an earlier move the viewer is looking at.
     const viewed = selected();
-    if (!force && (key === selectedKey || (viewed && analysisKey(viewed) !== analysisKey(game)))) return;
+    const cached = cachedAnalysis(game);
+    const repeat = key === selectedKey && !(renew && !cached);
+    if (!force && (repeat || (viewed && analysisKey(viewed) !== analysisKey(game)))) return;
     selectedKey = key;
     clearAnalysis();
     if (game.terminal || (game.public_game && game.result === "*")) {
       updateAnalysis(game, { state: "cloud_unavailable", lines: [], message: game.terminal ? "This game has no moves left to analyse." : "Cloud analysis opens when this game finishes." });
       return;
     }
-    const cached = cachedAnalysis(game);
     if (cached) updateAnalysis(game, cached);
     else {
-      updateAnalysis(game, { state: "cloud_waiting", lines: [] });
+      // Lines already shown for this position stay until the new check returns.
+      if (!game.lines?.length) updateAnalysis(game, { state: "cloud_waiting", lines: [] });
       queueAnalysis(game);
     }
   }
@@ -308,5 +382,7 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }
   }
 
-  return { openDialog, openRoute, choose, cancelAnalysis: clearAnalysis, replay: replayGame, phaseStarts };
+  return {
+    openDialog, openRoute, choose, startMirror, stopMirror, cancelAnalysis: clearAnalysis, replay: replayGame, phaseStarts,
+  };
 }
