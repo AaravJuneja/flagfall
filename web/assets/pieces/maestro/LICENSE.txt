@@ -1,0 +1,9 @@
+Maestro chess pieces by sadsnake1
+Source: https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro
+License: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+The files in this folder are unmodified copies and remain under that license,
+separate from Flagfall's GPL-3.0-or-later code. They may be used for
+noncommercial purposes only. The licensor offers the material as-is and makes
+no warranties; see section 5 of the license.

@@ -26,7 +26,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Lucide chevrons-up-down and x
+Lucide chevrons-up-down, x, chevron-left, and chevron-right
 ISC License
 
 Copyright (c) 2026 Lucide Icons and Contributors
@@ -43,7 +43,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-The x icon is derived from Feather.
+The x, chevron-left, and chevron-right icons are derived from Feather.
 The MIT License (MIT)
 
 Copyright (c) 2013-present Cole Bemis
@@ -65,3 +65,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Maestro chess pieces
+Copyright sadsnake1
+CC BY-NC-SA 4.0: https://creativecommons.org/licenses/by-nc-sa/4.0/
+Source: https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro
+Unmodified. Noncommercial use only. Provided as-is, without warranties.

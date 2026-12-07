@@ -318,15 +318,8 @@ function clearAnnotations() {
   renderAnnotations();
 }
 
-function pieceSvg(ch) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", `pc ${ch === ch.toUpperCase() ? "pc-w" : "pc-b"}`);
-  svg.setAttribute("viewBox", "0 0 40 40");
-  svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(SVG_NS, "use");
-  use.setAttribute("href", `#pc-${ch.toLowerCase()}`);
-  svg.append(use);
-  return svg;
+function pieceNode(ch) {
+  return el("span", { class: "pc", "data-piece": `${ch === ch.toUpperCase() ? "w" : "b"}${ch.toUpperCase()}` });
 }
 
 function renderBoard(game) {
@@ -341,7 +334,7 @@ function renderBoard(game) {
     const ch = squares.get(square) ?? "";
     if (node.dataset.piece !== ch) {
       node.querySelector(".pc")?.remove();
-      if (ch) node.append(pieceSvg(ch));
+      if (ch) node.append(pieceNode(ch));
       node.dataset.piece = ch;
     }
     if (moved.has(square)) {
@@ -1130,6 +1123,13 @@ function step(delta) {
   const count = state.games.get(state.selectedId)?.moves?.length ?? 0;
   if (!count || (delta > 0 && state.ply === null)) return;
   review(Math.max(0, (state.ply ?? count) + delta));
+}
+
+// Fetch the review code when someone reaches for the moves, not on every page load.
+for (const node of [$("moves"), $("move-nav")]) {
+  for (const type of ["pointerenter", "focusin"]) {
+    node.addEventListener(type, () => loadBroadcasts().catch(() => {}), { once: true });
+  }
 }
 
 $("moves").addEventListener("click", (event) => {

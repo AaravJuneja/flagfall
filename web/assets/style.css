@@ -519,6 +519,7 @@ a.quiet {
   line-height: 1;
   color: var(--coord-on-light);
   pointer-events: none;
+  z-index: 1;
 }
 
 .sq[data-dark="true"] .coord {
@@ -535,31 +536,25 @@ a.quiet {
   bottom: 3px;
 }
 
+/* Maestro pieces by sadsnake1, from Lichess, under CC BY-NC-SA 4.0. */
 .pc {
   position: absolute;
-  inset: 4%;
-  width: 92%;
-  height: 92%;
-  stroke-width: 1.4;
-  stroke-linejoin: round;
+  inset: 0;
+  background: center / 100% no-repeat;
 }
 
-.pc-w {
-  fill: var(--piece-white);
-  stroke: var(--piece-black);
-  --pc-detail: var(--piece-black);
-}
-
-.pc-b {
-  fill: var(--piece-black);
-  stroke: var(--piece-black);
-  --pc-detail: var(--piece-white);
-}
-
-.pc-detail {
-  fill: var(--pc-detail);
-  stroke: var(--pc-detail);
-}
+.pc[data-piece="wK"] { background-image: url("pieces/maestro/wK.svg"); }
+.pc[data-piece="wQ"] { background-image: url("pieces/maestro/wQ.svg"); }
+.pc[data-piece="wR"] { background-image: url("pieces/maestro/wR.svg"); }
+.pc[data-piece="wB"] { background-image: url("pieces/maestro/wB.svg"); }
+.pc[data-piece="wN"] { background-image: url("pieces/maestro/wN.svg"); }
+.pc[data-piece="wP"] { background-image: url("pieces/maestro/wP.svg"); }
+.pc[data-piece="bK"] { background-image: url("pieces/maestro/bK.svg"); }
+.pc[data-piece="bQ"] { background-image: url("pieces/maestro/bQ.svg"); }
+.pc[data-piece="bR"] { background-image: url("pieces/maestro/bR.svg"); }
+.pc[data-piece="bB"] { background-image: url("pieces/maestro/bB.svg"); }
+.pc[data-piece="bN"] { background-image: url("pieces/maestro/bN.svg"); }
+.pc[data-piece="bP"] { background-image: url("pieces/maestro/bP.svg"); }
 
 /* Side column */
 
