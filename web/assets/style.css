@@ -820,6 +820,17 @@ a.quiet {
   color: var(--muted);
 }
 
+.phase-accuracy {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.phase-accuracy summary { cursor: pointer; }
+.phase-accuracy table { width: 100%; text-align: right; }
+.phase-accuracy th:first-child { text-align: left; font-weight: inherit; }
+.phase-accuracy td { color: var(--text); }
+
 .moves .moves-empty {
   display: block;
   grid-column: 1 / -1;

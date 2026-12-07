@@ -1,6 +1,6 @@
 import {
   analysisDelay, analysisKey, cachedAnalysis, directory, evaluate, getPublicGame, getRoundGames,
-  getRoundInfo, getTour, parseSource, publicId, replayGame,
+  getRoundInfo, getTour, parseSource, phaseStarts, publicId, replayGame,
 } from "./broadcast-data.js";
 
 const CHAMPIONSHIP = "qfkdt8mn";
@@ -308,5 +308,5 @@ export function setupBroadcasts({ el, present, selected, setAnalysis, setContext
     }
   }
 
-  return { openDialog, openRoute, choose, cancelAnalysis: clearAnalysis, replay: replayGame };
+  return { openDialog, openRoute, choose, cancelAnalysis: clearAnalysis, replay: replayGame, phaseStarts };
 }

@@ -176,9 +176,9 @@ function historyFor(game) {
   if (!game || !broadcastApi) return null;
   if (state.history?.game === game) return state.history.plies;
   const key = JSON.stringify([game.id, game.starting_fen, game.variant, game.moves]);
-  const plies = state.history?.key === key ? state.history.plies : broadcastApi.replay(game);
-  state.history = { game, key, plies };
-  return plies;
+  if (state.history?.key !== key) state.history = { key, plies: broadcastApi.replay(game) };
+  state.history.game = game;
+  return state.history.plies;
 }
 
 const startsWhite = (game) => (game.starting_fen?.split(" ")[1] ?? "w") === "w";
@@ -720,6 +720,7 @@ function renderMoves(game, switched) {
     movesKey = null;
     summaryKey = null;
     $("review-summary").hidden = true;
+    $("phase-accuracy").hidden = true;
     list.replaceChildren(el("li", { class: "moves-empty", text: game ? "No moves yet." : "Moves appear once a game arrives." }));
     return;
   }
@@ -732,13 +733,49 @@ function renderMoves(game, switched) {
 }
 
 let summaryKey = null;
+let phaseSummary = null;
+
+function renderPhaseAccuracy(game, scores, parsed) {
+  const plies = historyFor(game);
+  const status = $("phase-status");
+  const table = $("phase-table");
+  if (plies.length !== scores.length) {
+    table.hidden = true;
+    status.hidden = false;
+    status.textContent = "Game phases are unavailable.";
+    return;
+  }
+  table.hidden = false;
+  status.hidden = true;
+  if (phaseSummary?.plies === plies && scores.every((score, ply) => score === phaseSummary.scores[ply])) return;
+  const starts = state.history.phaseStarts ??= broadcastApi.phaseStarts(plies);
+  const rows = [];
+  for (const [index, [name, start]] of starts.entries()) {
+    // Assign each move to the phase of the resulting position. Include its prior evaluation.
+    const from = Math.max(0, start - 1);
+    const to = (starts[index + 1]?.[1] ?? scores.length) - 1;
+    if (to <= from) continue;
+    const accuracy = gameAccuracy(parsed.slice(from, to + 1), from % 2 === 0);
+    rows.push(el("tr", {}, el("th", { scope: "row", text: name }),
+      ...["white", "black"].map((side) => el("td", {
+        text: accuracy[side] === undefined ? "" : `${accuracy[side]}%`,
+      }))));
+  }
+  table.tBodies[0].replaceChildren(...rows);
+  phaseSummary = { plies, scores };
+}
 
 // Accuracy needs an evaluation for every position, as on Lichess.
 function renderSummary(game, scores, judged) {
   const parsed = scores.map(parseScore);
   const summary = $("review-summary");
   const rows = [];
-  if (!parsed.some((score) => !score)) {
+  const complete = parsed.every(Boolean);
+  const phases = $("phase-accuracy");
+  phases.hidden = !complete || scores.length < 3 || Boolean(game.starting_fen) ||
+    (game.variant ?? "standard") !== "standard";
+  if (!phases.hidden && phases.open && broadcastApi) renderPhaseAccuracy(game, scores, parsed);
+  if (complete) {
     const accuracy = gameAccuracy(parsed, startsWhite(game));
     for (const side of ["white", "black"]) {
       if (accuracy[side] === undefined) continue;
@@ -1250,6 +1287,20 @@ $("move-prev").addEventListener("click", () => step(-1));
 $("move-next").addEventListener("click", () => step(1));
 $("move-live").addEventListener("click", () => review(null));
 $("pgn-download").addEventListener("click", downloadPgn);
+$("phase-accuracy").addEventListener("toggle", async (event) => {
+  const phases = event.currentTarget;
+  if (!phases.open || phases.hidden) return;
+  if (!broadcastApi) {
+    $("phase-status").textContent = "Loading game phases.";
+    try {
+      await loadBroadcasts();
+    } catch {
+      $("phase-status").textContent = "Game phases could not load. Close and reopen to retry.";
+      return;
+    }
+  }
+  renderMoves(state.games.get(state.selectedId), false);
+});
 document.addEventListener("keydown", (event) => {
   if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey ||
       $("event-dialog")?.open || event.target.closest("input, select, textarea")) return;

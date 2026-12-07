@@ -1,8 +1,9 @@
 import { castlingSide } from "chessops/chess";
 import { lichessRules, lichessVariant } from "chessops/compat";
-import { INITIAL_FEN, makeFen, parseFen } from "chessops/fen";
+import { INITIAL_FEN, makeFen, parseBoardFen, parseFen } from "chessops/fen";
 import { PgnParser, parseComment, startingPosition } from "chessops/pgn";
 import { makeSan, makeSanVariation, parseSan } from "chessops/san";
+import { SquareSet } from "chessops/squareSet";
 import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
 import { setupPosition } from "chessops/variant";
 
@@ -211,6 +212,49 @@ export function replayGame({ starting_fen: start, moves = [], variant = "standar
     plies.push({ fen: makeFen(pos.toSetup()), uci, label, terminal: pos.isEnd() });
   }
   return plies;
+}
+
+// Scalachess's Divider scores each 2×2 region by its rank and piece counts.
+// Rows count White's pieces; columns count Black's.
+const mixingScores = Array.from({ length: 7 }, (_, row) => {
+  const rank = row + 1;
+  const advancedWhite = rank > 1 ? rank + 2 : 0;
+  const advancedBlack = rank < 7 ? 10 - rank : 0;
+  return [
+    [0, 1 + rank, rank < 6 ? 8 - rank : 0, advancedBlack, advancedBlack],
+    [9 - rank, 5 + Math.abs(4 - rank), 11 - rank, 12 - rank, 0],
+    [rank > 2 ? rank : 0, rank + 3, 7, 0, 0],
+    [advancedWhite, rank + 4, 0, 0, 0],
+    [advancedWhite, 0, 0, 0, 0],
+  ];
+});
+const phaseRegions = Array.from({ length: 49 }, (_, index) =>
+  new SquareSet(0x0303, 0).shl64(index % 7 + 8 * Math.floor(index / 7)));
+
+function mixedness(board) {
+  return phaseRegions.reduce((total, region, index) => {
+    const white = region.intersect(board.white).size();
+    const black = region.intersect(board.black).size();
+    return total + mixingScores[Math.floor(index / 7)][white][black];
+  }, 0);
+}
+
+export function phaseStarts(plies) {
+  const starts = [["Opening", 0]];
+  for (let ply = 1; ply < plies.length; ply++) {
+    const board = parseBoardFen(plies[ply].fen.split(" ", 1)[0]).unwrap();
+    const pieces = board.occupied.diff(board.king.union(board.pawn)).size();
+    if (pieces <= 6) {
+      starts.push(["Endgame", ply]);
+      break;
+    }
+    if (starts.length !== 1) continue;
+    if (pieces <= 10 || board.white.intersect(SquareSet.backrank("white")).size() < 4 ||
+        board.black.intersect(SquareSet.backrank("black")).size() < 4 || mixedness(board) > 150) {
+      starts.push(["Middlegame", ply]);
+    }
+  }
+  return starts;
 }
 
 function scoreText(mate, cp) {

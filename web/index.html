@@ -123,6 +123,14 @@
               <button class="quiet pgn-download" id="pgn-download" type="button">Download PGN</button>
             </div>
             <ul class="review-summary" id="review-summary" aria-label="Accuracy" hidden></ul>
+            <details class="phase-accuracy" id="phase-accuracy" hidden>
+              <summary>Accuracy by phase</summary>
+              <p id="phase-status" role="status"></p>
+              <table id="phase-table" aria-label="Accuracy by phase" hidden>
+                <thead><tr><th scope="col">Phase</th><th scope="col">White</th><th scope="col">Black</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </details>
           </section>
         </div>
       </main>

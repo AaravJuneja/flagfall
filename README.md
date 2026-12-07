@@ -58,6 +58,8 @@ Click any move, use the arrows under the move list, or press `←` and `→` to 
 
 Moves are marked `?!` inaccuracy, `?` mistake, or `??` blunder using [Lichess's open formula](https://github.com/lichess-org/lila/blob/master/modules/tree/src/main/Advice.scala): the drop in the mover's winning chances between the evaluations before and after the move. Once every position in a game has an evaluation, each player's accuracy appears under the moves, computed as on [Lichess](https://lichess.org/page/accuracy). Championship games get evaluations from the local engine as it follows them. A public Lichess game opened by link uses Lichess's computer analysis when the game has one. Other broadcast games only gain labels from cloud results as you step through moves, so their accuracy usually stays hidden. Labels such as Brilliant and Great are Chess.com features without a published formula, so Flagfall leaves them out.
 
+For standard games that start from the usual initial position, open **Accuracy by phase** under the overall scores. Flagfall uses [Scalachess's phase rules](https://github.com/lichess-org/scalachess/blob/master/core/src/main/scala/Divider.scala) to split the game by piece development and remaining material. It uses the same evaluations as the overall score, so opening the breakdown makes no analysis requests.
+
 **Download PGN** saves the game with Lichess-style annotations: an `[%eval]` and `[%clk]` comment on each move where known, `$6`, `$2`, and `$4` marks for inaccuracies, mistakes, and blunders, and the best move after each marked one.
 
 ### Evaluations and clocks
@@ -109,7 +111,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Where to take it next
 
-Lichess also splits accuracy into opening, middlegame, and endgame, which would need its game-phase detection. Keep The Week in Chess as a manual fallback until its round and board identifiers can be matched reliably with Lichess and feed switches can be labeled clearly.
+Keep The Week in Chess as a manual fallback. Its PGN has no Lichess board ID or move clocks, and names and dates can differ between sources. An automatic switch would need to verify the round and shared move history, then show which source is active.
 
 ## Stack
 
