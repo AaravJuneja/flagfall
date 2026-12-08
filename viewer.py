@@ -100,10 +100,16 @@ async def index(_request):
     return web.FileResponse(WEB_ROOT / "index.html")
 
 
+async def analysis_page(_request):
+    return web.FileResponse(WEB_ROOT / "analysis" / "index.html")
+
+
 @asynccontextmanager
 async def serve(viewer, port):
     app = web.Application()
     app.router.add_get("/", index)
+    app.router.add_get("/analysis", analysis_page)
+    app.router.add_get("/analysis/", analysis_page)
     app.router.add_get("/events", viewer.events)
     app.router.add_static("/assets/", WEB_ROOT / "assets")
     runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=1)

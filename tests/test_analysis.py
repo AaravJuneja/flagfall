@@ -1,18 +1,62 @@
+import asyncio
+import os
 import unittest
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import chess
 import chess.engine
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from analysis_cache import AnalysisCache
-from chess_live import analyse, format_lines, history_evals
+from chess_live import analyse, analysis_session, format_lines, history_evals
 
 
 class AnalysisTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scratch_search_relays_candidates_for_the_requested_position(self):
+        posted = asyncio.get_running_loop().create_future()
+        closed = asyncio.Event()
+        revision = "c4c994a1-569c-463e-bd1a-c11f816fc69d"
+
+        async def relay(request):
+            if request.method == "GET" and "after" not in request.query:
+                return web.json_response({"id": revision, "fen": chess.STARTING_FEN, "moves": ["e2e4"]})
+            if request.method == "PUT":
+                posted.set_result(await request.json())
+            elif request.method == "DELETE":
+                closed.set()
+            else:
+                await closed.wait()
+            return web.Response(status=204)
+
+        app = web.Application()
+        app.router.add_route("*", "/analysis/engine", relay)
+        move = chess.Move.from_uci("c7c5")
+        search = chess.engine.AnalysisResult()
+        search.post({"depth": 12, "pv": [move], "score": chess.engine.PovScore(chess.engine.Cp(-20), chess.BLACK)})
+        search.set_finished(chess.engine.BestMove(move, None))
+        engine = SimpleNamespace(analysis=AsyncMock(return_value=search))
+
+        async with TestServer(app) as server:
+            args = SimpleNamespace(publish_url=str(server.make_url("/publish")), multipv=1, seconds=1)
+            with patch.dict(os.environ, {"FLAGFALL_PUBLISH_TOKEN": "test-token"}), patch("builtins.print"):
+                session = asyncio.create_task(analysis_session(engine, args, None))
+                try:
+                    result = await asyncio.wait_for(posted, 3)
+                finally:
+                    session.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await session
+
+        self.assertEqual(result["id"], revision)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(result["lines"][0]["pv"], "1...c5")
+        self.assertTrue(closed.is_set())
+
     def test_best_line_keeps_the_full_variation(self):
         board = chess.Board()
         score = chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE)

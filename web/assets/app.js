@@ -1,11 +1,8 @@
-"use strict";
+import { createBoard, displayEval, el, parseFen, TABLEBASE_WIN, whiteShare } from "./board.js";
 
-const FILES = "abcdefgh";
-const SVG_NS = "http://www.w3.org/2000/svg";
 const LOW_TIME_SECONDS = 300;
 const params = new URLSearchParams(location.search);
 const browseMode = ["broadcast", "round", "game"].some((name) => params.has(name));
-const PIECE_NAMES = { p: "pawn", n: "knight", b: "bishop", r: "rook", q: "queen", k: "king" };
 // "offline" means an intentional one-off snapshot (a finished fetch or a local PGN), not a fault.
 const STATUS_TITLES = {
   connecting: "Connecting",
@@ -24,9 +21,6 @@ const state = {
   games: new Map(),
   selectedId: null,
   pinned: false,
-  flipped: localStorage.getItem("flagfall.flipped") === "true",
-  annotations: new Map(),
-  annotationDrag: null,
   status: { state: "connecting", message: "Waiting for the broadcast." },
   link: "connecting",
   clock: null,
@@ -45,17 +39,6 @@ let broadcastApi = null;
 const mirror = { active: false, starting: false, retained: new Map() };
 const publisherOffline = () => mirror.active || state.status.state === "publisher_offline";
 const browsePublisher = { online: false, games: new Map() };
-
-function el(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (key === "class") node.className = value;
-    else if (key === "text") node.textContent = value;
-    else if (value !== undefined && value !== null && value !== false) node.setAttribute(key, value);
-  }
-  node.append(...children);
-  return node;
-}
 
 /* Formatting */
 
@@ -92,25 +75,6 @@ const timeFormat = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-dig
 
 function clockTime(date) {
   return timeFormat.format(date);
-}
-
-function displayEval(text) {
-  return String(text ?? "").replace(/^(#?)-/, "$1\u2212");
-}
-
-// A tablebase win without a known mate distance: "TB 1-0" or "TB 0-1".
-const TABLEBASE_WIN = /^TB (1-0|0-1)$/;
-
-// Engine evaluations are read from White's point of view: "+0.45", "-1.20", "#3", "#-2".
-function whiteShare(text) {
-  const raw = String(text ?? "").trim();
-  const won = raw.match(TABLEBASE_WIN);
-  if (won) return won[1] === "1-0" ? 1 : 0;
-  const mate = raw.match(/^[#M]\s*([+-]?)(\d+)|^([+-])[#M](\d+)/i);
-  if (mate) return (mate[1] || mate[3]) === "-" ? 0 : 1;
-  const value = Number.parseFloat(raw);
-  if (!Number.isFinite(value)) return 0.5;
-  return 1 / (1 + Math.exp(-0.368 * value));
 }
 
 /* Move review: Lichess's published formulas (lichess.org/page/accuracy and lila's Advice.scala) */
@@ -308,152 +272,7 @@ function downloadPgn() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/* Position */
-
-function parseFen(fen) {
-  const [placement = "", turn = "w"] = String(fen ?? "").split(" ");
-  const squares = new Map();
-  placement.replace(/~|\[.*\]/g, "").split("/").forEach((row, index) => {
-    let file = 0;
-    for (const ch of row) {
-      if (/\d/.test(ch)) file += Number(ch);
-      else {
-        squares.set(FILES[file] + (8 - index), ch);
-        file += 1;
-      }
-    }
-  });
-  return { squares, turn: turn === "b" ? "b" : "w" };
-}
-
-function describePosition(squares) {
-  const groups = { w: {}, b: {} };
-  for (const [square, ch] of squares) {
-    const side = ch === ch.toUpperCase() ? "w" : "b";
-    const name = PIECE_NAMES[ch.toLowerCase()];
-    (groups[side][name] ??= []).push(square);
-  }
-  const order = ["king", "queen", "rook", "bishop", "knight", "pawn"];
-  const side = (key, label) => {
-    const parts = order
-      .filter((name) => groups[key][name])
-      .map((name) => `${name}${groups[key][name].length > 1 ? "s" : ""} ${groups[key][name].sort().join(" ")}`);
-    return `${label}: ${parts.join(", ") || "no pieces"}.`;
-  };
-  return `${side("w", "White")} ${side("b", "Black")}`;
-}
-
 /* Rendering */
-
-function buildBoard() {
-  const board = $("board");
-  const ranks = state.flipped ? [1, 2, 3, 4, 5, 6, 7, 8] : [8, 7, 6, 5, 4, 3, 2, 1];
-  const files = state.flipped ? [...FILES].reverse() : [...FILES];
-  const nodes = [];
-  ranks.forEach((rank, row) => {
-    files.forEach((file, col) => {
-      const square = el("div", {
-        class: "sq",
-        "data-square": file + rank,
-        "data-dark": (FILES.indexOf(file) + rank) % 2 === 1 ? "true" : "false",
-      });
-      if (col === 0) square.append(el("span", { class: "coord coord-rank", text: String(rank) }));
-      if (row === 7) square.append(el("span", { class: "coord coord-file", text: file }));
-      nodes.push(square);
-    });
-  });
-  board.replaceChildren(...nodes, $("board-annotations"));
-  document.querySelector(".board-wrap").dataset.flipped = String(state.flipped);
-  $("flip").setAttribute("aria-pressed", String(state.flipped));
-  renderAnnotations();
-}
-
-function squareCenter(square) {
-  const file = FILES.indexOf(square[0]);
-  const rank = Number(square[1]);
-  return state.flipped ? [7.5 - file, rank - 0.5] : [file + 0.5, 8.5 - rank];
-}
-
-function annotationShape(key, color, preview = false) {
-  const origin = key.slice(0, 2);
-  const target = key.slice(2);
-  const [x, y] = squareCenter(origin);
-  const shape = document.createElementNS(SVG_NS, origin === target ? "circle" : "path");
-  shape.dataset.color = color;
-  if (preview) shape.classList.add("annotation-preview");
-  if (origin === target) {
-    shape.setAttribute("cx", x);
-    shape.setAttribute("cy", y);
-    shape.setAttribute("r", 0.41);
-  } else {
-    const [tx, ty] = squareCenter(target);
-    const length = Math.hypot(tx - x, ty - y);
-    const angle = (Math.atan2(ty - y, tx - x) * 180) / Math.PI;
-    const neck = length - 0.4;
-    shape.setAttribute("transform", `translate(${x} ${y}) rotate(${angle})`);
-    shape.setAttribute("d", `M .25 -.075 H ${neck} V -.2 L ${length} 0 L ${neck} .2 V .075 H .25 A .075 .075 0 0 1 .25 -.075 Z`);
-  }
-  return shape;
-}
-
-function renderAnnotations() {
-  const drag = state.annotationDrag;
-  const preview = drag?.target ? drag.origin + drag.target : null;
-  const shapes = [];
-  for (const [key, color] of state.annotations) {
-    if (key !== preview) shapes.push(annotationShape(key, color));
-  }
-  if (preview) shapes.push(annotationShape(preview, drag.color, true));
-  $("board-annotations").replaceChildren(...shapes);
-}
-
-function clearAnnotations() {
-  if (!state.annotations.size && !state.annotationDrag) return;
-  state.annotations.clear();
-  state.annotationDrag = null;
-  renderAnnotations();
-}
-
-function pieceNode(ch) {
-  return el("span", { class: "pc", "data-piece": `${ch === ch.toUpperCase() ? "w" : "b"}${ch.toUpperCase()}` });
-}
-
-function renderBoard(game) {
-  const { squares, turn } = parseFen(game?.fen);
-  const uci = game?.last_move_uci ?? "";
-  const moved = new Set(uci.includes("@") ? [uci.slice(2)] : uci.length >= 4 ? [uci.slice(0, 2), uci.slice(2, 4)] : []);
-  const lastSan = game?.last_move ?? "";
-  const checkedKing = /[+#]$/.test(lastSan) ? (turn === "w" ? "K" : "k") : null;
-
-  for (const node of $("board").querySelectorAll(".sq")) {
-    const square = node.dataset.square;
-    const ch = squares.get(square) ?? "";
-    if (node.dataset.piece !== ch) {
-      node.querySelector(".pc")?.remove();
-      if (ch) node.append(pieceNode(ch));
-      node.dataset.piece = ch;
-    }
-    if (moved.has(square)) {
-      if (node.dataset.mark !== "move") node.dataset.mark = "move";
-    } else if (node.dataset.mark) {
-      delete node.dataset.mark;
-    }
-    const check = String(Boolean(checkedKing && ch === checkedKing));
-    if (node.dataset.check !== check) node.dataset.check = check;
-  }
-
-  const board = $("board");
-  if (!game) {
-    board.setAttribute("aria-label", "Empty board");
-    $("board-desc").textContent = "";
-    return;
-  }
-  const mover = turn === "w" ? "White" : "Black";
-  const moveCount = game.moves?.length ?? 0;
-  const last = moveCount ? `after ${game.last_move ?? game.moves[moveCount - 1]}` : "at the start";
-  board.setAttribute("aria-label", `Board ${last}. ${game.result === "*" ? `${mover} to move.` : ""}`.trim());
-  $("board-desc").textContent = describePosition(squares);
-}
 
 const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9 };
 
@@ -473,7 +292,7 @@ function renderPlayers(game) {
     { key: "white", label: "White", color: "w" },
     { key: "black", label: "Black", color: "b" },
   ];
-  const [bottom, top] = state.flipped ? [sides[1], sides[0]] : sides;
+  const [bottom, top] = boardView.flipped ? [sides[1], sides[0]] : sides;
   for (const [node, side] of [[$("player-top"), top], [$("player-bottom"), bottom]]) {
     if (!game) {
       node.replaceChildren();
@@ -975,7 +794,7 @@ function renderGame(switched = false) {
     : state.context.emptyTitle ?? "Waiting for a game";
   document.title = game ? `Flagfall: ${game.white} v ${game.black}${round ? `, ${round}` : ""}` : "Flagfall";
   if (game && round) $("game-title").append(el("span", { class: "sr-only", text: `, ${round}` }));
-  renderBoard(view);
+  boardView.render(view);
   renderPlayers(view);
   renderEval(view);
   renderLines(view);
@@ -1379,66 +1198,8 @@ function connect() {
 
 /* Start */
 
-const board = $("board");
-
-function annotationTarget(event) {
-  const square = document.elementFromPoint(event.clientX, event.clientY)?.closest(".sq");
-  return square && board.contains(square) ? square.dataset.square : null;
-}
-
-function annotationColor(event) {
-  const red = event.ctrlKey || event.shiftKey;
-  if (event.altKey) return red ? "orange" : "blue";
-  return red ? "red" : "green";
-}
-
-board.addEventListener("contextmenu", (event) => event.preventDefault());
-board.addEventListener("pointerdown", (event) => {
-  if (event.button === 0) clearAnnotations();
-  if (event.button !== 2 || !state.selectedId) return;
-  const origin = event.target.closest(".sq")?.dataset.square;
-  if (!origin) return;
-  event.preventDefault();
-  board.setPointerCapture(event.pointerId);
-  state.annotationDrag = { pointerId: event.pointerId, origin, target: origin, color: annotationColor(event) };
-  renderAnnotations();
-});
-board.addEventListener("pointermove", (event) => {
-  const drag = state.annotationDrag;
-  if (drag?.pointerId !== event.pointerId) return;
-  const target = annotationTarget(event);
-  if (target === drag.target) return;
-  drag.target = target;
-  renderAnnotations();
-});
-board.addEventListener("pointerup", (event) => {
-  const drag = state.annotationDrag;
-  if (drag?.pointerId !== event.pointerId) return;
-  const target = annotationTarget(event);
-  if (target) {
-    const key = drag.origin + target;
-    if (state.annotations.get(key) === drag.color) state.annotations.delete(key);
-    else state.annotations.set(key, drag.color);
-  }
-  state.annotationDrag = null;
-  renderAnnotations();
-});
-board.addEventListener("lostpointercapture", (event) => {
-  if (state.annotationDrag?.pointerId !== event.pointerId) return;
-  state.annotationDrag = null;
-  renderAnnotations();
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !$("event-dialog")?.open) clearAnnotations();
-});
-
-$("flip").addEventListener("click", () => {
-  state.annotationDrag = null;
-  state.flipped = !state.flipped;
-  localStorage.setItem("flagfall.flipped", String(state.flipped));
-  buildBoard();
-  renderGame(false);
-});
+const boardView = createBoard({ canAnnotate: () => Boolean(state.selectedId), onFlip: () => renderGame(false) });
+const { clearAnnotations } = boardView;
 
 function step(delta) {
   const count = state.games.get(state.selectedId)?.moves?.length ?? 0;
@@ -1528,7 +1289,6 @@ $("game-list").addEventListener("keydown", (event) => {
 
 $("follow").addEventListener("click", () => select(latestGameId(), { pinned: false }));
 
-buildBoard();
 renderGame(true);
 renderLink();
 setInterval(() => {

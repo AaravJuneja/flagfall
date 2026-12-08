@@ -16,7 +16,7 @@ uv run --locked python chess_live.py --serve
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Use `--port` to pick another port, or omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
 
-For local replay, phase accuracy, and Lichess browsing, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
+For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
 
 ## Following a feed
 
@@ -41,6 +41,14 @@ uv run --locked python chess_live.py --pgn match.pgn
 If the Lichess broadcast is unavailable, download the [championship PGN from The Week in Chess](https://theweekinchess.com/assets/files/pgn/wch26.pgn) and open it with `--pgn`, adding `--serve` for the board. This opens a saved copy of the games. Flagfall keeps following Lichess when you run it without `--pgn`.
 
 ## Analysis
+
+### Your own positions
+
+Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard-chess FEN. Click or drag pieces, step back through the move list, or play a different move from an earlier position to explore another line.
+
+Run `chess --analysis` and open the private link it prints to connect your native Stockfish. Without the `chess` launcher, run `uv run --locked python chess_live.py --analysis --publish-url https://your-hostname/publish` with `FLAGFALL_PUBLISH_TOKEN` set. Stockfish analyses the position you are viewing, using the same engine settings and checkpoints as broadcast analysis. Click a candidate move to play it. `Ctrl+C` stops the engine session. Anyone with the private link can use that session while it is running. Eligible endgame positions are also checked against the Lichess tablebase; a proven result leads the display.
+
+### Broadcast analysis
 
 Stockfish searches continuously and shows up to three candidate lines by default. **Best move** shows the full continuation returned by the engine, which can change as the search deepens. Alternative lines show up to ten half-moves. If several boards update, the most recently changed position gets the engine. With a multi-game PGN or round snapshot, continuous mode analyses the last game. `--seconds N` limits each search. A terminal-only PGN or `--once` run then exits when analysis finishes.
 
@@ -111,7 +119,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ### How production runs
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
-- **Hosted viewer:** the Worker serves the browser files. One SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser.
+- **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser. Private analysis sessions relay positions and results in memory, separately from the broadcast.
 - **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship's current round from Lichess itself, checking about every 30 seconds, and shows [remote analysis](#remote-analysis). Evaluations your engine saved for earlier moves are kept. When the publisher returns, the viewer switches back to it. Hosted updates are batched to fit the Worker's daily request allowance; Stockfish's search does not wait for them.
 
 ## Feed and engine choices

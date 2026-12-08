@@ -20,3 +20,11 @@ class_name = "Feed"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Feed"]
+
+[[durable_objects.bindings]]
+name = "ANALYSIS"
+class_name = "AnalysisSession"
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AnalysisSession"]

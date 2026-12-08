@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="referrer" content="no-referrer">
+    <meta name="theme-color" content="#131c18" media="(prefers-color-scheme: dark)">
+    <meta name="theme-color" content="#eef0ea" media="(prefers-color-scheme: light)">
+    <title>Analysis | Flagfall</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+    <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/assets/style.css">
+    <link rel="stylesheet" href="/assets/analysis.css">
+    <script type="module" src="/assets/analysis.js"></script>
+  </head>
+  <body>
+    <div class="app analysis-app">
+      <header class="top">
+        <div class="brand">
+          <a href="/" aria-label="Flagfall home"><svg class="wordmark" viewBox="0 -112 478 160" aria-hidden="true">
+            <path d="M22 0V-81A22 22 0 0 1 44 -103H62M0 -63H50M83 0V-112M169 -36A27 27 0 1 1 115 -36A27 27 0 1 1 169 -36ZM169 -72V0M255 -36A27 27 0 1 1 201 -36A27 27 0 1 1 255 -36ZM255 -72V12A27 27 0 0 1 228 39H206M300 0V-81A22 22 0 0 1 322 -103H340M278 -63H328M405 -36A27 27 0 1 1 351 -36A27 27 0 1 1 405 -36ZM405 -72V0M437 0V-112M469 0V-112"/>
+          </svg></a>
+        </div>
+        <a class="quiet" href="/">Watch games</a>
+      </header>
+
+      <main class="analysis-desk">
+        <section aria-labelledby="analysis-title" class="analysis-stage">
+          <div class="stage-head">
+            <div>
+              <h1 class="game-title" id="analysis-title">Analysis board</h1>
+              <p class="freshness" id="turn" role="status">White to move</p>
+            </div>
+            <button class="quiet" id="flip" type="button" aria-pressed="false">Flip board</button>
+          </div>
+          <div class="board-wrap">
+            <div class="evalbar" data-unknown="true" aria-hidden="true"><div class="evalbar-white" id="evalbar-white"></div></div>
+            <div class="board" id="board" role="group" aria-label="Chessboard" aria-describedby="board-help">
+              <svg id="board-annotations" class="board-annotations" viewBox="0 0 8 8" aria-hidden="true"></svg>
+            </div>
+          </div>
+          <p class="sr-only" id="board-desc"></p>
+          <p class="sr-only" id="board-help">Use arrow keys to move between squares. Press Enter or Space to select a piece or destination.</p>
+          <div class="analysis-toolbar">
+            <div class="analysis-stepper">
+              <button class="quiet" type="button" id="first" aria-label="Starting position" title="Starting position">«</button>
+              <button class="quiet" type="button" id="prev" aria-label="Previous move" title="Previous move">‹</button>
+              <button class="quiet" type="button" id="next" aria-label="Next move" title="Next move">›</button>
+              <button class="quiet" type="button" id="last" aria-label="Latest position" title="Latest position">»</button>
+            </div>
+            <button class="quiet" type="button" id="reset">Reset board</button>
+          </div>
+        </section>
+
+        <div class="analysis-sidebar">
+          <section aria-labelledby="engine-title">
+            <div class="side-head">
+              <h2 id="engine-title">Stockfish</h2>
+              <p class="side-meta" id="engine-meta"></p>
+            </div>
+            <p id="connection" class="analysis-connection" role="status" hidden></p>
+            <div id="pairing" class="analysis-pairing">
+              <code>chess --analysis</code>
+              <p>Run this in your terminal, then open the private link it prints.</p>
+            </div>
+            <p id="engine-message" class="lines-empty" hidden></p>
+            <ol class="lines" id="lines" aria-label="Candidate lines"></ol>
+          </section>
+
+          <section aria-labelledby="moves-title">
+            <div class="side-head">
+              <h2 id="moves-title">Moves</h2>
+              <p class="side-meta" id="ply-count"></p>
+            </div>
+            <p class="moves-empty" id="moves-empty">Select a piece and a destination to start.</p>
+            <ol class="moves" id="moves"></ol>
+          </section>
+
+          <details class="analysis-fen">
+            <summary>Load a FEN</summary>
+            <form class="source-form" id="fen-form">
+              <label for="fen-input">Standard chess position (FEN)</label>
+              <div class="source-field">
+                <input id="fen-input" type="text" required maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="fen-error">
+                <button class="quiet" type="submit">Load position</button>
+              </div>
+              <p id="fen-error" class="source-error" role="status"></p>
+            </form>
+          </details>
+        </div>
+      </main>
+    </div>
+
+    <dialog id="promotion" aria-labelledby="promotion-title">
+      <form method="dialog">
+        <h2 id="promotion-title">Promote pawn</h2>
+        <div class="promotion-choices" id="promotion-choices"></div>
+        <button class="quiet" value="cancel">Cancel</button>
+      </form>
+    </dialog>
+  </body>
+</html>

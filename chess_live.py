@@ -4,9 +4,10 @@ import io
 import math
 import os
 import re
+import secrets
 import sqlite3
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -432,6 +433,98 @@ async def analyse_snapshot(viewer, engine, games, args, explorer, cache):
             await analyse(engine, board, game_id, args, publish, cache)
 
 
+def analysis_board(fen, moves):
+    board = chess.Board(fen)
+    if not board.is_valid():
+        raise ValueError("Invalid starting position")
+    for move in moves:
+        board.push_uci(move)
+    return board
+
+
+async def analysis_session(engine, args, cache):
+    origin = args.publish_url.removesuffix("/publish")
+    session = secrets.token_urlsafe(24)
+    url = f"{origin}/analysis/engine"
+    print(f"Open this private link to analyse positions:\n{origin}/analysis/#session={session}", flush=True)
+    headers = {"Authorization": f"Bearer {os.environ['FLAGFALL_PUBLISH_TOKEN']}", "X-Flagfall-Session": session}
+    changed = asyncio.Event()
+    result = None
+    active_id = None
+    search = None
+
+    async def relay(method, **kwargs):
+        delay = 2
+        while True:
+            try:
+                async with client.request(method, url, allow_redirects=False, **kwargs) as response:
+                    if response.status == 200:
+                        return await response.json()
+                    if response.status in (204, 409):
+                        return None
+                    if response.status < 500 and response.status != 429:
+                        raise ValueError(f"Analysis relay returned HTTP {response.status}")
+                    wait = retry_seconds(response.headers.get("Retry-After")) if response.status == 429 else delay
+            except (aiohttp.ClientError, TimeoutError):
+                wait = delay
+            await asyncio.sleep(wait)
+            delay = min(delay * 2, 30)
+
+    async def send_results():
+        while True:
+            await changed.wait()
+            changed.clear()
+            if result is not None:
+                await relay("PUT", json=result)
+                # Send the latest complete iteration, rather than every depth Stockfish reports.
+                await asyncio.sleep(1.5)
+
+    async def search_position(command):
+        def report(lines, state, message=None):
+            nonlocal result
+            result = {"id": command["id"], "lines": lines[:3], "state": state, "message": message}
+            changed.set()
+
+        try:
+            board = analysis_board(command["fen"], command["moves"])
+        except ValueError:
+            report([], "invalid", "Stockfish could not analyse this starting position or move sequence.")
+            return
+        if outcome := board.outcome():
+            if outcome.winner is None:
+                message = f"Draw by {outcome.termination.name.lower().replace('_', ' ')}."
+            else:
+                message = f"Checkmate. {chess.COLOR_NAMES[outcome.winner].title()} wins."
+            report([], "terminal", message)
+            return
+        await analyse(engine, board, session, args, report, cache)
+
+    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as client:
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                sender = tasks.create_task(send_results())
+                try:
+                    while True:
+                        command = await relay("GET", params={"after": active_id} if active_id else None)
+                        if command is None:
+                            continue
+                        if search is not None:
+                            search.cancel()
+                            with suppress(asyncio.CancelledError):
+                                await search
+                        active_id = command["id"]
+                        result = None
+                        search = tasks.create_task(search_position(command))
+                finally:
+                    sender.cancel()
+                    if search is not None:
+                        search.cancel()
+        finally:
+            with suppress(aiohttp.ClientError, TimeoutError):
+                async with client.delete(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=2)):
+                    pass
+
+
 async def resolve_round(client, event_id, selection):
     if selection and len(selection) == 8:
         return selection
@@ -482,7 +575,6 @@ def resource_limits():
 
 
 async def run(args):
-    viewer = Viewer()
     try:
         transport, engine = await asyncio.wait_for(chess.engine.popen_uci(str(args.engine)), timeout=10)
     except FileNotFoundError:
@@ -510,6 +602,10 @@ async def run(args):
                     stack.callback(cache.close)
                 except (OSError, sqlite3.Error) as error:
                     diagnostic(f"Analysis cache unavailable: {error}")
+            if args.analysis:
+                await analysis_session(engine, args, cache)
+                return
+            viewer = Viewer()
             if args.serve:
                 await stack.enter_async_context(serve(viewer, args.port))
             if args.publish_url:
@@ -576,11 +672,12 @@ def positive_seconds(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Follow a chess broadcast with local Stockfish analysis.")
+    parser = argparse.ArgumentParser(description="Follow a chess broadcast or analyse your own moves with Stockfish.")
     parser.add_argument("--event", default=WORLD_CHAMPIONSHIP, help="Lichess tournament ID (default: 2026 World Championship)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--round", help="Lichess round ID or World Championship game number")
     source.add_argument("--pgn", type=Path, help="analyse game positions from a local PGN")
+    source.add_argument("--analysis", action="store_true", help="pair native Stockfish with a private /analysis board")
     parser.add_argument("--once", action="store_true", help="fetch a single PGN snapshot instead of streaming")
     parser.add_argument("--serve", action="store_true", help="also show the feed in a local browser")
     parser.add_argument("--publish-url", help="publish analysis to an HTTPS Flagfall Worker /publish endpoint")
@@ -594,6 +691,8 @@ def main():
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
     args = parser.parse_args()
     args.engine = args.engine.expanduser().resolve()
+    if args.analysis and (not args.publish_url or args.serve or args.once or args.event != WORLD_CHAMPIONSHIP):
+        parser.error("--analysis requires --publish-url and cannot be combined with --serve, --once, or another event")
     if not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
         parser.error("--event must be an 8-character Lichess ID")
     if args.round and not re.fullmatch(r"[A-Za-z0-9]{8}|[1-9][0-9]{0,2}", args.round):

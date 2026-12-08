@@ -2,7 +2,7 @@
   "name": "flagfall",
   "private": true,
   "scripts": {
-    "build": "bun build browser/broadcast-data.js --target=browser --format=esm --minify --outfile=web/assets/broadcast-data.js"
+    "build": "bun build browser/broadcast-data.js browser/analysis.js --target=browser --format=esm --minify --outdir=web/assets --external '/assets/*'"
   },
   "dependencies": {
     "chessops": "0.15.1"

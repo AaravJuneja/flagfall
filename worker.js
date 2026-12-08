@@ -1,21 +1,31 @@
 import { DurableObject } from "cloudflare:workers";
+export { AnalysisSession } from "./analysis-session.js";
 
 const PUBLISH_TIMEOUT = 75_000;
 const encoder = new TextEncoder();
 const paused = { state: "publisher_offline", message: "Waiting for the local engine" };
+
+function publisherAuthorized(request, env) {
+  const received = encoder.encode(request.headers.get("Authorization") ?? "");
+  const expected = encoder.encode(`Bearer ${env.PUBLISH_TOKEN}`);
+  return env.PUBLISH_TOKEN && received.length === expected.length && crypto.subtle.timingSafeEqual(received, expected);
+}
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/publish") {
       if (request.method !== "POST") return new Response(null, { status: 405 });
-      const received = encoder.encode(request.headers.get("Authorization") ?? "");
-      const expected = encoder.encode(`Bearer ${env.PUBLISH_TOKEN}`);
-      if (!env.PUBLISH_TOKEN || received.length !== expected.length ||
-          !crypto.subtle.timingSafeEqual(received, expected)) {
+      if (!publisherAuthorized(request, env)) return new Response(null, { status: 401 });
+      return env.FEED.getByName("broadcast").fetch(request);
+    }
+    if (url.pathname === "/analysis/position" || url.pathname === "/analysis/engine") {
+      const session = request.headers.get("X-Flagfall-Session") ?? "";
+      if (!/^[A-Za-z0-9_-]{32}$/.test(session) ||
+          (url.pathname === "/analysis/engine" && !publisherAuthorized(request, env))) {
         return new Response(null, { status: 401 });
       }
-      return env.FEED.getByName("broadcast").fetch(request);
+      return env.ANALYSIS.getByName(session).fetch(request);
     }
     if (url.pathname === "/events") {
       if (request.method !== "GET") return new Response(null, { status: 405 });

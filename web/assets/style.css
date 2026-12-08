@@ -155,6 +155,7 @@ a.quiet {
 }
 
 .brand a { display: block; }
+.analysis-link { margin-inline-end: auto; }
 
 .desk {
   display: grid;
