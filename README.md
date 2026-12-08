@@ -2,7 +2,7 @@
   <img src="./brand/hero.svg" alt="Flagfall" width="100%" />
 </p>
 
-Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your own computer, and browse other public Lichess broadcasts and games with free cloud analysis. Watch at [chess.squeakyfiddlepro.me](https://chess.squeakyfiddlepro.me) or run the browser and terminal viewers locally.
+Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your computer, or browse other public Lichess broadcasts and games with free cloud analysis. [Watch live games](https://chess.squeakyfiddlepro.me/) or [analyse your own positions](https://chess.squeakyfiddlepro.me/analysis/).
 
 ## Setup
 
@@ -44,9 +44,17 @@ If the Lichess broadcast is unavailable, download the [championship PGN from The
 
 ### Your own positions
 
-Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard-chess FEN. Click or drag pieces, step back through the move list, or play a different move from an earlier position to explore another line.
+Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard chess FEN. Click or drag pieces. With the board focused, use the arrow keys to move between squares and Enter or Space to select one. Step back through the move list to explore an earlier position. Playing a different move replaces the later moves. The draft survives a reload in the same tab.
 
-Run `chess --analysis` and open the private link it prints to connect your native Stockfish. Without the `chess` launcher, run `uv run --locked python chess_live.py --analysis --publish-url https://your-hostname/publish` with `FLAGFALL_PUBLISH_TOKEN` set. Stockfish analyses the position you are viewing, using the same engine settings and checkpoints as broadcast analysis. Click a candidate move to play it. `Ctrl+C` stops the engine session. Anyone with the private link can use that session while it is running. Eligible endgame positions are also checked against the Lichess tablebase; a proven result leads the display.
+If you have the `chess` launcher, run `chess --analysis` and open the private link it prints. For a self-hosted Worker, use the [publish token](#cloudflare-workers) with the CLI:
+
+```sh
+uv run --locked python chess_live.py --analysis --publish-url https://your-hostname/publish
+```
+
+Native Stockfish searches the position you are viewing and shares checkpoints with broadcast analysis. Click a candidate to play its first move. `Ctrl+C` stops the engine session. Anyone with the private link can use that session while it is running. Eligible endgame FENs are also sent to the Lichess tablebase; a proven result leads the display.
+
+The board works without an engine session. The standalone `--serve` viewer serves the board locally, while native pairing uses a deployed Worker. Running scratch analysis alongside a broadcast starts a separate Stockfish process; use `--threads` and `--hash` to divide your machine's resources if needed.
 
 ### Broadcast analysis
 
@@ -112,7 +120,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 | Variable | Required | What it does |
 |---|---|---|
-| `PUBLISH_TOKEN` | Hosted Worker | Authenticates writes to `POST /publish`. |
+| `PUBLISH_TOKEN` | Hosted Worker | Authenticates the broadcast publisher and the native analysis relay. |
 | `FLAGFALL_PUBLISH_TOKEN` | With `--publish-url` | Gives the local process the matching token. |
 | `LICHESS_TOKEN` | For authenticated broadcasts | Lichess token with `study:read` scope. The public championship feed works without it. |
 
@@ -120,7 +128,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
 - **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser. Private analysis sessions relay positions and results in memory, separately from the broadcast.
-- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship's current round from Lichess itself, checking about every 30 seconds, and shows [remote analysis](#remote-analysis). Evaluations your engine saved for earlier moves are kept. When the publisher returns, the viewer switches back to it. Hosted updates are batched to fit the Worker's daily request allowance; Stockfish's search does not wait for them.
+- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship from Lichess and shows [remote analysis](#remote-analysis). While a round is live, the viewer checks its PGN about every 30 seconds when visible and caches tournament metadata for 60 seconds. Evaluations your engine saved for earlier moves are kept, and the viewer switches back when the publisher returns. If the homepage misses the final update when a round ends, open the finished round directly from the event picker.
 
 ## Feed and engine choices
 
@@ -137,7 +145,20 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. The browser uses native web APIs and [chessops](https://github.com/niklasf/chessops) for broadcast PGN and variants, bundled by Bun from `bun.lock`. The hosted relay is a Cloudflare Worker with one Durable Object.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
+
+## Performance baseline
+
+December 2026 readings from three cold Lighthouse 13.7 runs per deployed page, using Chrome 155 and simulated mobile throttling. The watch page was following Lichess with the publisher offline, and the analysis page was unpaired. These are lab measurements, not field data.
+
+| Page | Performance score | Largest contentful paint | Total blocking time | Layout shift | Transfer |
+|---|---:|---:|---:|---:|---:|
+| Watch `/` | 75 | 1.98 s | 1,067 ms | 0.049 | 220 KB |
+| Analysis `/analysis/` | 90 | 2.12 s | 345 ms | 0 | 184 KB |
+
+The table shows medians. The shared font accounted for about 83 KB of each load. In a separate diagnostic run with Cloudflare's injected scripts blocked in the test browser, median blocking time was 476 ms on Watch and 52 ms on Analysis.
+
+With native Stockfish paired and a 250 ms search limit, a seven-move test on the deployed analysis page took a median 2.71 s from playing a move to seeing its first candidate. The visible page checks for results about every two seconds during a search and every five seconds after it finishes. The native relay holds a request open while waiting for moves, even with the analysis tab closed. This uses [Durable Object duration](https://developers.cloudflare.com/durable-objects/platform/pricing/) separately from the public feed. `Ctrl+C` ends the session when you finish.
 
 ## Development
 
