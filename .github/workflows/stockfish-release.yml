@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 */6 * * *'
   workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Test the current pin without publishing
+        type: boolean
+        default: false
 
 concurrency: stockfish-release
 
@@ -26,9 +31,15 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
         run: |
           upstream=repos/official-stockfish/Stockfish
           source scripts/stockfish-release.env
+
+          if [[ "$VERIFY_ONLY" == true ]]; then
+            printf 'tag=%s\n' "$release" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           latest=$(gh api "$upstream/releases" | jq -c '
             map(select(.prerelease and (.draft | not) and
@@ -151,7 +162,15 @@ jobs:
           path: dist
           pattern: flagfall-*
           merge-multiple: true
-      - name: Update the pin and publish the tested archives
+      - name: Prepare direct downloads and checksums
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          python3 scripts/prepare-release-assets.py "$TAG" dist
+          cd dist
+          sha256sum chess-* chess.exe LICENSES.zip flagfall-*.zip > SHA256SUMS
+      - name: Update the pin and publish the tested release
+        if: ${{ !inputs.verify_only }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -166,12 +185,22 @@ jobs:
           commit=$(git rev-parse HEAD)
 
           cd dist
-          sha256sum flagfall-*.zip > SHA256SUMS
           if ! gh release view "$TAG" >/dev/null 2>&1; then
+            downloads="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
             gh release create "$TAG" --target "$commit" --title "$TAG" --draft \
-              --notes "Flagfall CLI built against [Stockfish $TAG](https://github.com/official-stockfish/Stockfish/releases/tag/$TAG). Run \`chess install-engine\` after extracting the archive."
+              --notes "Flagfall CLI built against [Stockfish $TAG](https://github.com/official-stockfish/Stockfish/releases/tag/$TAG).
+
+          | System | Download |
+          |---|---|
+          | Linux x86-64 (glibc 2.35+) | [\`chess-linux-x64\`]($downloads/chess-linux-x64) |
+          | Apple Silicon macOS | [\`chess-macos-arm64\`]($downloads/chess-macos-arm64) |
+          | Windows x86-64 | [\`chess.exe\`]($downloads/chess.exe) |
+
+          On Linux and macOS, rename the download to \`chess\` and run \`chmod +x chess\`. Put it on your PATH and run \`chess install-engine\`. On macOS, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445) if the first launch is blocked.
+
+          Verify downloads with \`SHA256SUMS\`. The platform ZIPs support older versions of \`chess update\`."
           fi
           target=$(gh release view "$TAG" --json targetCommitish,isDraft --jq 'select(.isDraft) | .targetCommitish')
           [[ "$target" == "$commit" ]]
-          gh release upload "$TAG" flagfall-*.zip SHA256SUMS --clobber
+          gh release upload "$TAG" chess-* chess.exe LICENSES.zip flagfall-*.zip SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false --latest

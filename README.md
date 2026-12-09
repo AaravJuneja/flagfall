@@ -6,17 +6,21 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ## Setup
 
+Use the standalone download for the simplest setup and one-command updates. Use a checkout if you run frequent short commands, want to choose your Python version, or need a platform without a Flagfall executable. Both use the same native Stockfish build on the same machine. See [CLI benchmarks](#cli-benchmarks).
+
 ### Download `chess`
 
-Get the archive for your system from the [latest GitHub release](https://github.com/AaravJuneja/flagfall/releases/latest). The filename includes its Stockfish build tag and platform:
+Download the executable for your system. The [latest GitHub release](https://github.com/AaravJuneja/flagfall/releases/latest) is named after its pinned Stockfish build.
 
-| Archive suffix | System |
+| System | Executable |
 |---|---|
-| `linux-x64.zip` | Linux x86-64 with glibc 2.35 or newer |
-| `macos-arm64.zip` | Apple Silicon macOS |
-| `windows-x64.zip` | Windows x86-64 |
+| Linux x86-64 with glibc 2.35 or newer | [`chess-linux-x64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-linux-x64) |
+| Apple Silicon macOS | [`chess-macos-arm64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-macos-arm64) |
+| Windows x86-64 | [`chess.exe`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess.exe) |
 
-Compare the archive's SHA-256 with `SHA256SUMS` on the release page, then extract `chess` (`chess.exe` on Windows) into a directory on your `PATH`. The binary includes the local viewer and runs without a checkout, Python, uv, or Bun. The macOS build is not notarized. If macOS blocks the first launch, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445).
+Compare the executable's SHA-256 with [`SHA256SUMS`](https://github.com/AaravJuneja/flagfall/releases/latest/download/SHA256SUMS). On Linux and macOS, rename the download to `chess` and run `chmod +x chess`. Move it into a directory on your `PATH`; on Windows, keep the name `chess.exe`. If macOS blocks the first launch of the unnotarized build, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445).
+
+The executable includes the local viewer and needs no checkout, Python, uv, or Bun.
 
 ```sh
 chess install-engine
@@ -28,11 +32,11 @@ The binary installs Stockfish under `$XDG_DATA_HOME/flagfall` (default `~/.local
 
 ### Update an installed binary
 
-Run `chess update` for subsequent releases. It verifies the downloaded archive against the release checksum, replaces the executable, and installs the new release's pinned engine. Stop running Flagfall sessions first and keep `chess` in a directory you can write to. On Windows, let the replacement finish in the terminal before starting another session. The update keeps your settings and existing checkpoints. The new engine starts its own checkpoints.
+Run `chess update` for subsequent releases. It verifies the download against the release checksum, replaces the executable, and installs the new release's pinned engine. Stop running Flagfall sessions first and keep `chess` in a directory you can write to. On Windows, let the replacement finish in the terminal before starting another session. The update keeps your settings and existing checkpoints. The new engine starts its own checkpoints.
 
 ### Run from a checkout
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. Run these commands from the checkout in a Linux or macOS terminal or in Windows PowerShell:
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. For a new checkout, [Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html) is the current stable series. Add `--python 3.15` to `uv sync` and `uv run` to select it explicitly. Run these commands from the checkout in a Linux or macOS terminal or in Windows PowerShell:
 
 ```sh
 uv sync --locked
@@ -211,18 +215,37 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 `uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
 
-## Performance baseline
+## Performance
 
-December 2026 readings from three cold Lighthouse 13.7 runs per deployed page, before the WebSocket and font updates. The runs used Chrome 155 and simulated mobile throttling. The watch page was following Lichess with the publisher offline, and the analysis page was unpaired. These are lab measurements, not field data.
+### Hosted viewer
+
+Three cold Lighthouse 13.7 runs per page on [the December 2026 deployment](https://github.com/AaravJuneja/flagfall/commit/7019398), using Chrome 155 with simulated slow 4G and 4× CPU slowdown. Watch loaded the finished championship Game 12 from Lichess with the publisher offline. Analysis opened unpaired. These are lab medians.
 
 | Page | Performance score | Largest contentful paint | Total blocking time | Layout shift | Transfer |
 |---|---:|---:|---:|---:|---:|
-| Watch `/` | 75 | 1.98 s | 1,067 ms | 0.049 | 220 KB |
-| Analysis `/analysis/` | 90 | 2.12 s | 345 ms | 0 | 184 KB |
+| Watch `/` | 98 | 1.84 s | 105 ms | 0.049 | 192 KB |
+| Analysis `/analysis/` | 98 | 2.03 s | 67 ms | 0 | 158 KB |
 
-The table shows medians. The shared font then accounted for about 83 KB of each load. The site now preloads a roughly 54 KB basic Latin font and loads the extended Latin glyphs when needed. In a separate diagnostic run with Cloudflare's injected scripts blocked in the test browser, median blocking time was 476 ms on Watch and 52 ms on Analysis.
+Before the WebSocket and font changes, the medians were 75 and 90 for the performance score and 220 KB and 184 KB for transfer. The basic Latin font now transfers about 54 KB, down from 83 KB. Cloudflare's injected challenge script was still the longest attributed task in each new trace. Timing varies with the test machine and network.
 
-With native Stockfish paired and a 250 ms search limit, a seven-move test of the deployed analysis board took a median 0.55 s from playing a move to seeing its first candidate, compared with 2.71 s on the old polling relay. The relay pushes candidate updates to the browser, and an idle board makes no result polls.
+With native Stockfish paired and a 250 ms search limit, the first candidate appeared a median 0.56 s after playing a move (0.54 to 0.57 s across 21 opening moves in three sessions). The WebSocket relay sent no application messages and made no HTTP result requests during a 16-second idle sample. The old polling relay took a median 2.71 s in an earlier seven-move test with the same search limit.
+
+### CLI benchmarks
+
+December 2026 Linux x86-64 measurements on a Ryzen 5 4600H. Each row shows medians from interleaved runs: 20 fresh processes for `--help`, 15 for the offline PGN command, and 15 in-process batches for PGN parsing and snapshot creation. The offline command used the same pinned Stockfish executable with `--seconds .25 --threads 1 --hash 24 --multipv 3`, so its wall time includes engine startup, search, and shutdown. The snapshot test parsed and serialized championship Game 12 with recorded clocks, without running Stockfish.
+
+| Launch method | `--help` | Short PGN analysis | Parse and serialize a game |
+|---|---:|---:|---:|
+| GitHub executable (Python 3.13.18) | 448 ms | 1,188 ms | |
+| Checkout (Python 3.13.18) | 268 ms | 1,010 ms | 2.53 ms |
+| Checkout (Python 3.11.18) | 261 ms | 1,003 ms | 2.88 ms |
+| Checkout (Python 3.15.2) | 288 ms | 1,031 ms | 2.48 ms |
+| Checkout via `uv run` (Python 3.15.2) | 317 ms | 1,023 ms | |
+| Checkout (Python 3.16.0a2, preview) | 275 ms | 992 ms | 2.41 ms |
+
+On the same Python version, the checkout cut wall time by about 40% for `--help` and 15% for short PGN analysis. The [single-file executable unpacks at startup](https://pyinstaller.org/en/stable/advanced-topics.html#the-bootstrap-process-in-detail). Both installs hand the search to the same native Stockfish process, so the checkout's main performance advantage is shorter startup.
+
+Python 3.15 reduced parsing and snapshot time by about 14% compared with 3.11, saving about 0.4 ms per game in this test. It did not improve short-command wall time. Python 3.11 remains the minimum. [Python 3.16 is still in alpha](https://peps.python.org/pep-0826/#schedule).
 
 ## Development
 
@@ -233,13 +256,15 @@ bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
-The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested binaries and their SHA-256 checksums. The GitHub release and tag use the official Stockfish tag, and every archive includes that tag in its filename. An already published build is skipped.
+The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested executables and SHA-256 checksums. The release title and tag use the official Stockfish tag. Platform ZIPs remain available so older `chess update` clients can still upgrade. The workflow skips published tags; use the manual **Test the current pin without publishing** option to test a release build again.
 
-From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`.
+From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`. The release workflow currently bundles Python 3.13. The checkout's minimum Python version is independent of that build setting.
 
 ## License
 
 Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](https://github.com/official-stockfish/Stockfish) is available upstream at the [pinned commit](scripts/stockfish-release.env).
+
+Notices for the standalone executables are in [`LICENSES.zip`](https://github.com/AaravJuneja/flagfall/releases/latest/download/LICENSES.zip).
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
 
