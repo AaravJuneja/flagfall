@@ -2,7 +2,7 @@ import { Chess, castlingSide } from "chessops/chess";
 import { INITIAL_FEN, makeFen, parseFen } from "chessops/fen";
 import { makeSan } from "chessops/san";
 import { kingCastlesTo, makeSquare, makeUci, parseSquare, parseUci } from "chessops/util";
-import { createBoard, displayEval, el, whiteShare } from "/assets/board.js";
+import { createBoard, displayEval, el, showEngineLimits, whiteShare } from "/assets/board.js";
 import { connectRelay } from "/assets/relay.js";
 
 const $ = (id) => document.getElementById(id);
@@ -412,6 +412,7 @@ const sendPosition = paired && connectRelay("/analysis/position", {
   onMessage(data) {
     if (typeof data.connected === "boolean") {
       connected = data.connected;
+      showEngineLimits(connected ? data.engine : null);
       connection = connected ? "Native engine connected" : "Engine offline. Run chess --analysis and open its new link if you stopped it.";
       submitPosition();
     } else if (data.displaced) {
@@ -426,6 +427,7 @@ const sendPosition = paired && connectRelay("/analysis/position", {
   },
   onClose() {
     connected = false;
+    showEngineLimits(null);
     connection = "Could not reach the engine relay. Retrying…";
     renderEngine();
   },

@@ -24,7 +24,7 @@ function waitText(time) {
   return `Next check at ${new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
 }
 
-export function setupBroadcasts({ el, present, mirrorGames, championship, selected, setAnalysis, setContext, setStatus, announce }) {
+export function setupBroadcasts({ el, present, mirrorGames, championship, disabledSources, selected, setAnalysis, setContext, setStatus, announce }) {
   let nextPage = 1;
   let loadingDirectory = false;
   const seen = new Set([CHAMPIONSHIP]);
@@ -283,7 +283,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
       if (fallback) updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: "Stockfish Online" });
       try {
         const result = await evaluate(game, controller.signal, {
-          fallback, championship,
+          fallback, championship, disabled: disabledSources(),
           onExact(exact) {
             if (!game.exact_analysis && !controller.signal.aborted) updateAnalysis(game, exact);
           },
@@ -295,7 +295,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
           if (error.retryAt) queueAnalysis(game, { delay: error.retryAt - Date.now() });
           return;
         }
-        const provider = fallback ? "Stockfish Online" : championship ? "Remote analysis" : "Lichess cloud";
+        const provider = fallback ? "Stockfish Online" : "Remote analysis";
         if (error.status === 429) {
           updateAnalysis(game, { state: "cloud_paused", lines: [], provider, message: `${provider} asked for a pause. ${waitText(error.retryAt)}` });
           queueAnalysis(game, { delay: error.retryAt - Date.now(), fallback });
@@ -318,13 +318,14 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
     if (viewed?.id !== game.id || analysisKey(viewed) !== analysisKey(game)) return;
     game = viewed;
     const key = [game.id, analysisKey(game), game.published_analysis, game.public_game ? game.result : ""].join(" ");
-    const cached = cachedAnalysis(game);
+    const disabled = disabledSources();
+    const cached = cachedAnalysis(game, disabled);
     const repeat = key === selectedKey && !(renew && !cached);
     if (!force && repeat) return;
     selectedKey = key;
     clearAnalysis();
     if (game.published_analysis) {
-      if (!game.terminal && mayHaveTablebase(game) && !game.exact_analysis) {
+      if (!disabled.includes("tablebase") && !game.terminal && mayHaveTablebase(game) && !game.exact_analysis) {
         if (cached) updateAnalysis(game, cached);
         else queueAnalysis(game);
       }
@@ -332,6 +333,10 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
     }
     if (game.terminal || (game.public_game && game.result === "*")) {
       updateAnalysis(game, { state: "cloud_unavailable", lines: [], message: game.terminal ? "This game has no moves left to analyse." : "Cloud analysis opens when this game finishes." });
+      return;
+    }
+    if (disabled.length === 4) {
+      updateAnalysis(game, { state: "cloud_disabled", lines: [], message: "Remote analysis sources are off." });
       return;
     }
     if (cached) updateAnalysis(game, cached);
@@ -346,7 +351,8 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
     const game = selected();
     if (!game) return;
     const fallback = game.analysis_state === "cloud_missing";
-    updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: fallback ? "Stockfish Online" : "Lichess cloud" });
+    if (fallback && disabledSources().includes("online")) return;
+    updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: fallback ? "Stockfish Online" : undefined });
     queueAnalysis(game, { delay: 0, fallback });
   });
 

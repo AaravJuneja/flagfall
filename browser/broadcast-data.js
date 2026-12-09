@@ -490,14 +490,15 @@ export function analysisKey(game) {
   return JSON.stringify([game.variant ?? "standard", game.fen, game.moves]);
 }
 
-function analysisCacheKey(game) {
+function analysisCacheKey(game, disabled) {
   if (game.published_analysis) return `tablebase ${game.variant} ${game.fen}`;
   // Sesse and native results depend on the game, not just the board position.
-  return JSON.stringify([game.id, analysisKey(game), game.local_lines, game.prefer_local === true]);
+  return JSON.stringify([game.id, analysisKey(game), game.local_lines, game.prefer_local === true, disabled]);
 }
 
-export function cachedAnalysis(game) {
-  const cached = analyses.get(analysisCacheKey(game));
+export function cachedAnalysis(game, disabled = []) {
+  if (game.published_analysis && disabled.includes("tablebase")) return undefined;
+  const cached = analyses.get(analysisCacheKey(game, disabled));
   return cached && !(cached.until <= Date.now()) ? cached : undefined;
 }
 
@@ -506,32 +507,34 @@ export function analysisDelay() {
 }
 
 // The championship and other games covered by Sesse use both cloud searches and automatic fallback.
-export async function evaluate(game, signal, { fallback = false, championship = false, onExact } = {}) {
-  const cached = cachedAnalysis(game);
+export async function evaluate(game, signal, { fallback = false, championship = false, disabled = [], onExact } = {}) {
+  const cached = cachedAnalysis(game, disabled);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
   signal.throwIfAborted();
   nextAnalysis = Date.now() + ANALYSIS_INTERVAL;
 
   const pos = parseFen(game.fen).chain((setup) => setupPosition(lichessRules(game.variant), setup)).unwrap();
   if (game.published_analysis) {
-    const exact = await tablebaseAnalysis(pos, game, signal);
+    const exact = disabled.includes("tablebase") ? null : await tablebaseAnalysis(pos, game, signal);
     const result = exact ? { state: "cloud_complete", ...combine([exact]) } : { state: "cloud_missing", lines: [] };
     signal.throwIfAborted();
-    analyses.set(analysisCacheKey(game), result);
+    if (!disabled.includes("tablebase")) analyses.set(analysisCacheKey(game, disabled), result);
     return result;
   }
-  const coverage = fallback ? null : sesseAnalysis(pos, game, signal);
-  const sources = fallback ? [onlineAnalysis(pos, game, signal)] : [
-    tablebaseAnalysis(pos, game, signal).then((exact) => {
-      if (exact && !signal.aborted) onExact?.({ state: "cloud_complete", ...combine([exact]) });
-      return exact;
-    }),
-    cloudAnalysis(pos, game, 3, signal),
-    ...(championship ? [cloudAnalysis(pos, game, 1, signal)] : []),
-  ];
+  const useCloud = !fallback && !disabled.includes("cloud");
+  const useOnline = !disabled.includes("online");
+  const coverage = !fallback && !disabled.includes("sesse") ? sesseAnalysis(pos, game, signal) : null;
+  const sources = [];
+  if (fallback && useOnline) sources.push(onlineAnalysis(pos, game, signal));
+  if (!fallback && !disabled.includes("tablebase")) sources.push(tablebaseAnalysis(pos, game, signal).then((exact) => {
+    if (exact && !signal.aborted) onExact?.({ state: "cloud_complete", ...combine([exact]) });
+    return exact;
+  }));
+  if (useCloud) sources.push(cloudAnalysis(pos, game, 3, signal));
+  if (useCloud && championship) sources.push(cloudAnalysis(pos, game, 1, signal));
   const [settled, coverageResult] = await Promise.all([Promise.allSettled(sources), coverage]);
   const deep = !fallback && (championship || coverageResult !== null);
-  if (deep && !championship) settled.push(...await Promise.allSettled([cloudAnalysis(pos, game, 1, signal)]));
+  if (useCloud && deep && !championship) settled.push(...await Promise.allSettled([cloudAnalysis(pos, game, 1, signal)]));
   signal.throwIfAborted();
   const found = [...(coverageResult ?? []), ...settled.map((entry) => entry.status === "fulfilled" && entry.value).filter(Boolean)];
   const local = (game.local_lines ?? []).filter((line) => line?.move && line.eval);
@@ -539,7 +542,7 @@ export async function evaluate(game, signal, { fallback = false, championship = 
   const preferred = game.prefer_local ? native : null;
   if (native) found.push(native);
   const failures = settled.filter((entry) => entry.status === "rejected").map((entry) => entry.reason);
-  if (deep && !preferred && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
+  if (useOnline && deep && !preferred && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
     try {
       const online = await onlineAnalysis(pos, game, signal);
       if (online) found.push(online);
@@ -555,6 +558,6 @@ export async function evaluate(game, signal, { fallback = false, championship = 
   const result = combined ? { state: "cloud_complete", ...combined } : { state: "cloud_missing", lines: [] };
   // A deep check of the live position is repeated, since the sources keep searching.
   if (deep && !game.reviewing) result.until = Date.now() + LIVE_TTL;
-  analyses.set(analysisCacheKey(game), result);
+  analyses.set(analysisCacheKey(game, disabled), result);
   return result;
 }

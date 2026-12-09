@@ -4,6 +4,8 @@
 
 Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your computer, or browse other public Lichess broadcasts and games with free cloud analysis. [Watch live games](https://chess.squeakyfiddlepro.me/) or [analyse your own positions](https://chess.squeakyfiddlepro.me/analysis/).
 
+Both pages work without installing anything. Install `chess` to connect your own Stockfish, save native search checkpoints, or analyse PGNs offline.
+
 ## Setup
 
 Use the standalone download for the simplest setup and one-command updates. Use a checkout if you run frequent short commands, want to choose your Python version, or need a platform without a Flagfall executable. Both use the same native Stockfish build on the same machine. See [CLI benchmarks](#cli-benchmarks).
@@ -123,6 +125,8 @@ The Masters explorer shows the most played moves in the current position and add
 
 The engine uses all CPU threads available to the process and sets its hash to one eighth of the machine's usable total RAM, within Stockfish's limits. Automatic sizing respects CPU affinity and Linux cgroup v2 limits. Use `--threads`, `--hash`, and `--multipv` to override the defaults, or pass `--syzygy /path/to/tables` for local endgame tablebases.
 
+The Stockfish panel shows the configured thread count and hash size when Watch has a native publisher or the analysis board is paired. These are settings, rather than measurements of CPU or RAM usage.
+
 ## Browser viewer
 
 ### Board marks
@@ -162,6 +166,21 @@ While `chess` is publishing a game, Flagfall shows its live analysis and prefers
 - Stockfish Online at depth 15, requested automatically when nothing else reaches that depth.
 
 An exact tablebase result takes priority on the live board and in replay, even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. When the publisher is offline, the live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
+
+On Watch, open **Remote analysis sources** below the Stockfish lines to choose which services to query. All four are enabled by default, and your choices are saved in this browser. They apply to live viewing and replay. Native results, evaluations already included in Lichess game exports, and the Lichess game feed stay available. The scratch analysis board still checks eligible tablebases automatically.
+
+### What leaves your computer
+
+| Mode | Data sent |
+|---|---|
+| `chess --pgn match.pgn` | With no browser or publishing, analysis runs locally. The CLI reads your PGN, runs Stockfish, and keeps continuous search checkpoints in local SQLite. |
+| Following or browsing games | The CLI or browser requests broadcasts and public games from Lichess by ID. The CLI's Masters explorer sends the current FEN and legal move count unless disabled; local PGN runs skip it. If set, `LICHESS_TOKEN` authenticates the CLI's Lichess feed requests. |
+| Watch evaluations | When enabled and applicable, the browser sends the viewed FEN to Lichess cloud, Lichess tablebases, and Stockfish Online. For Sesse it requests reports through the hosted Worker, including the viewed FEN and ply for archive lookups. The localhost viewer can also make browser requests to providers. |
+| Hosted publishing with `--publish-url` | The CLI sends game snapshots to the Worker, including moves, player information, clocks, and engine lines when available. The latest snapshot is stored in Cloudflare and is public through Watch. This also applies to local PGNs if you explicitly publish them. |
+| Private browser pairing | The browser sends the starting FEN, moves on the viewed branch, and a revision ID to the Cloudflare relay. The engine sends lines and its configured threads and hash size. The relay passes messages in memory without saving a game history. The analysis board also sends eligible endgame FENs to Lichess tablebases, even when unpaired. Other branches stay in that browser tab. |
+| Install and update | `install-engine` fetches the pinned engine from official Stockfish releases or source. `chess update` requests release information, checksums, and the executable from GitHub. Neither sends your games or checkpoints. |
+
+The public publisher also shares its configured engine threads and hash size with Watch. Keep private pairing links to yourself because they grant access to the live session.
 
 ## Deploying
 
@@ -253,6 +272,10 @@ uv run --locked python -m unittest discover -s tests
 ```
 
 The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested executables and SHA-256 checksums. The release title and tag use the official Stockfish tag. The workflow skips published tags; use the manual **Test the current pin without publishing** option to test a release build again.
+
+New release builds get GitHub build attestations for each executable. Verify a download with `gh attestation verify <download> --repo AaravJuneja/flagfall`. The attestation links the bytes to the Actions run and its starting commit; the release tag also includes the Stockfish pin used by that run.
+
+The [dependency audit](.github/workflows/dependency-audit.yml) checks both lockfiles for known vulnerabilities using OSV-Scanner every week, when either lockfile changes on `main`, and on demand. Findings appear in that workflow's logs.
 
 From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`. The release workflow currently bundles Python 3.13. The checkout's minimum Python version is independent of that build setting.
 

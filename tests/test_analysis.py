@@ -24,6 +24,8 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
 
         async def relay(request):
             self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            self.assertEqual(request.headers["X-Flagfall-Threads"], "1")
+            self.assertEqual(request.headers["X-Flagfall-Hash"], "16")
             socket = web.WebSocketResponse()
             await socket.prepare(request)
             await socket.send_json({"id": revision, "fen": chess.STARTING_FEN, "moves": ["e2e4"]})
@@ -43,7 +45,7 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
         async with TestServer(app) as server:
             args = SimpleNamespace(publish_url=str(server.make_url("/publish")), multipv=1, seconds=1)
             with patch.dict(os.environ, {"FLAGFALL_PUBLISH_TOKEN": "test-token"}), patch("builtins.print"):
-                session = asyncio.create_task(analysis_session(engine, args, None))
+                session = asyncio.create_task(analysis_session(engine, args, None, {"threads": 1, "hash_mib": 16}))
                 try:
                     result = await asyncio.wait_for(posted, 3)
                 finally:

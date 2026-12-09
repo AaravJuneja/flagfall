@@ -23,8 +23,16 @@ export class AnalysisSession extends DurableObject {
       for (const socket of this.sockets("engine")) socket.close(1000, "Engine reconnected");
     }
     this.ctx.acceptWebSocket(server, [engine ? "engine" : "board"]);
+    if (engine) {
+      const threads = Number(request.headers.get("X-Flagfall-Threads"));
+      const hash_mib = Number(request.headers.get("X-Flagfall-Hash"));
+      if ([threads, hash_mib].every((number) => Number.isSafeInteger(number) && number > 0)) {
+        server.serializeAttachment({ threads, hash_mib });
+      }
+    }
     const boards = engine ? this.sockets("board") : [server];
-    for (const board of boards) send(board, { connected: this.sockets("engine").length > 0 });
+    const native = this.sockets("engine")[0];
+    for (const board of boards) send(board, { connected: Boolean(native), engine: native?.deserializeAttachment() });
     return new Response(null, { status: 101, webSocket: client,
       headers: engine ? undefined : { "Sec-WebSocket-Protocol": "flagfall" } });
   }

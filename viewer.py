@@ -10,8 +10,9 @@ WEB_ROOT = Path(__file__).resolve().parent / "web"
 
 
 class Viewer:
-    def __init__(self):
+    def __init__(self, engine_limits=None):
         self.status = {"state": "connecting", "message": "Waiting for the feed"}
+        self.engine_limits = engine_limits
         self.games = {}
         self.changed = asyncio.Event()
 
@@ -36,7 +37,7 @@ class Viewer:
             while True:
                 changed = self.changed
                 games = self.games.copy()
-                await response.send_json({"status": self.status, "ids": list(games),
+                await response.send_json({"status": self.status, "engine": self.engine_limits, "ids": list(games),
                                           "games": [game for key, game in games.items() if game is not sent_games.get(key)]})
                 sent_games = games
                 await changed.wait()
@@ -60,7 +61,7 @@ async def publish_updates(viewer, url, token):
     ) as client:
         while True:
             changed = viewer.changed
-            snapshot = {"status": viewer.status, "games": list(viewer.games.values())}
+            snapshot = {"status": viewer.status, "engine": viewer.engine_limits, "games": list(viewer.games.values())}
             try:
                 async with client.post(url, json=snapshot, allow_redirects=False) as response:
                     if response.status != 204:

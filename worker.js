@@ -152,7 +152,10 @@ export class Feed extends DurableObject {
       const games = starting ? (this.update?.games ?? []).map((game) => (
         ["searching", "restoring"].includes(game.analysis_state) ? { ...game, analysis_state: "paused" } : game
       )) : payload.games;
-      const update = { status: payload.status, games, received: Date.now() };
+      const { threads, hash_mib } = payload.engine ?? {};
+      const engine = [threads, hash_mib].every((number) => Number.isSafeInteger(number) && number > 0)
+        ? { threads, hash_mib } : null;
+      const update = { status: payload.status, games, engine, received: Date.now() };
       const previous = new Map((this.update?.games ?? []).map((game) => [game.id, JSON.stringify(game)]));
       await this.ctx.storage.put("latest", update);
       this.update = update;
@@ -172,6 +175,6 @@ export class Feed extends DurableObject {
   frame(games) {
     const expiresIn = Math.max(0, (this.update?.received ?? 0) + PUBLISH_TIMEOUT - Date.now());
     return JSON.stringify({ expiresIn, status: expiresIn > 0 ? this.update.status : paused,
-      games, ids: (this.update?.games ?? []).map((game) => game.id) });
+      engine: expiresIn > 0 ? this.update.engine : null, games, ids: (this.update?.games ?? []).map((game) => game.id) });
   }
 }

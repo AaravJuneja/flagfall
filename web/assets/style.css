@@ -659,6 +659,25 @@ a.quiet {
 
 .lines-actions .quiet { border-radius: 999px; }
 
+.engine-resources, .analysis-sources {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.engine-resources { margin: 0 0 8px; }
+.analysis-sources { margin-top: 8px; }
+.analysis-sources summary { cursor: pointer; }
+
+.source-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 4px 8px;
+  margin-top: 6px;
+}
+
+.source-options label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.source-options input { margin: 0; accent-color: var(--brass); }
+
 .lines {
   display: grid;
   gap: 16px;

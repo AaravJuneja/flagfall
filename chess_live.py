@@ -442,13 +442,14 @@ def analysis_board(fen, moves):
     return board
 
 
-async def analysis_session(engine, args, cache):
+async def analysis_session(engine, args, cache, engine_limits):
     origin = args.publish_url.removesuffix("/publish")
     session = secrets.token_urlsafe(24)
     address = urlsplit(f"{origin}/analysis/engine")
     url = urlunsplit(address._replace(scheme="wss" if address.scheme == "https" else "ws"))
     print(f"Open this private link to analyse positions:\n{origin}/analysis/#session={session}", flush=True)
-    headers = {"Authorization": f"Bearer {os.environ['FLAGFALL_PUBLISH_TOKEN']}", "X-Flagfall-Session": session}
+    headers = {"Authorization": f"Bearer {os.environ['FLAGFALL_PUBLISH_TOKEN']}", "X-Flagfall-Session": session,
+               "X-Flagfall-Threads": str(engine_limits["threads"]), "X-Flagfall-Hash": str(engine_limits["hash_mib"])}
 
     async def search_position(command, socket):
         changed = asyncio.Event()
@@ -612,6 +613,7 @@ async def run(args):
             options["SyzygyPath"] = str(args.syzygy)
         await asyncio.wait_for(engine.configure(options), timeout=10)
         diagnostic(f"Flagfall | {engine.id.get('name', 'UCI engine')} | {threads} threads | {hash_mib} MiB hash")
+        engine_limits = {"threads": threads, "hash_mib": hash_mib}
 
         async with AsyncExitStack() as stack:
             cache = None
@@ -625,9 +627,9 @@ async def run(args):
                 except (OSError, sqlite3.Error) as error:
                     diagnostic(f"Analysis cache unavailable: {error}")
             if args.analysis:
-                await analysis_session(engine, args, cache)
+                await analysis_session(engine, args, cache, engine_limits)
                 return
-            viewer = Viewer()
+            viewer = Viewer(engine_limits)
             if args.serve:
                 await stack.enter_async_context(serve(viewer, args.port))
             if args.publish_url:

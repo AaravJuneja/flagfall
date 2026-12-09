@@ -151,6 +151,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -169,6 +171,13 @@ jobs:
           python3 scripts/prepare-release-assets.py "$TAG" dist
           cd dist
           sha256sum chess-* chess.exe LICENSES.zip > SHA256SUMS
+      - name: Attest the tested executables
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/chess-linux-x64
+            dist/chess-macos-arm64
+            dist/chess.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.verify_only
         with:
@@ -210,7 +219,7 @@ jobs:
 
           On Linux and macOS, rename the download to \`chess\` and run \`chmod +x chess\`. Put it on your PATH and run \`chess install-engine\`. On macOS, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445) if the first launch is blocked.
 
-          Verify downloads with \`SHA256SUMS\`."
+           Verify downloads with \`SHA256SUMS\` or use \`gh attestation verify <download> --repo $GITHUB_REPOSITORY\` to verify build provenance."
           fi
           target=$(gh release view "$TAG" --json targetCommitish,isDraft --jq 'select(.isDraft) | .targetCommitish')
           [[ "$target" == "$commit" ]]

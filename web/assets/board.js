@@ -17,6 +17,15 @@ export function displayEval(text) {
   return String(text ?? "").replace(/^(#?)-/, "$1\u2212");
 }
 
+export function showEngineLimits(engine) {
+  const { threads, hash_mib: hash } = engine ?? {};
+  const node = document.getElementById("engine-resources");
+  const text = Number.isSafeInteger(threads) && threads > 0 && Number.isSafeInteger(hash) && hash > 0
+    ? `Configured: ${threads} ${threads === 1 ? "thread" : "threads"}, ${hash} MiB hash` : "";
+  if (node.textContent !== text) node.textContent = text;
+  node.hidden = !text;
+}
+
 export const TABLEBASE_WIN = /^TB (1-0|0-1)$/;
 
 // Evaluations are shown from White's point of view.

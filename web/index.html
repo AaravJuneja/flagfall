@@ -94,11 +94,21 @@
               <h2 id="engine-title">Stockfish</h2>
               <p class="side-meta" id="engine-meta"></p>
             </div>
+            <p class="engine-resources" id="engine-resources" hidden></p>
             <ol class="lines" id="lines"></ol>
             <div class="lines-actions">
               <button class="quiet" id="cloud-action" type="button" hidden>Run free analysis</button>
               <a class="quiet" id="lichess-link" href="https://lichess.org/analysis" target="_blank" rel="noopener" hidden>Open in Lichess analysis</a>
             </div>
+            <details class="analysis-sources" id="analysis-sources">
+              <summary>Remote analysis sources</summary>
+              <div class="source-options">
+                <label><input type="checkbox" value="tablebase" checked> Lichess tablebase</label>
+                <label><input type="checkbox" value="sesse" checked> Sesse</label>
+                <label><input type="checkbox" value="cloud" checked> Lichess cloud</label>
+                <label><input type="checkbox" value="online" checked> Stockfish Online</label>
+              </div>
+            </details>
           </section>
 
           <section id="masters" aria-labelledby="masters-title" hidden>
