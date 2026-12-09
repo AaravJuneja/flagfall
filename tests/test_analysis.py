@@ -53,7 +53,7 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["id"], revision)
         self.assertEqual(result["state"], "complete")
-        self.assertEqual(result["lines"][0]["pv"], "1...c5")
+        self.assertEqual(result["lines"][0]["pv"], "1... c5")
         self.assertTrue(closed.is_set())
         self.assertEqual(engine.analysis.await_args.args[0].peek().uci(), "e2e4")
 

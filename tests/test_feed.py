@@ -25,7 +25,7 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([frame async for frame in pgn_frames(response)], [first.decode(), second.decode()])
 
     def test_snapshot_keeps_history_and_last_clock_for_each_player(self):
-        game, = parse_games(START + "1. e4 {[%clk 1:59:59]} e5 {[%clk 1:59:58]} 2. Nf3 *")
+        game, = parse_games(START + "1. e4 {Comment} {[%clk 1:59:59]} e5 {[%clk 1:59:58]} (1... c5) 2. Nf3 *")
         board, position = snapshot(game)
         self.assertEqual(position["last_move"], "2. Nf3")
         self.assertEqual(position["last_move_uci"], "g1f3")

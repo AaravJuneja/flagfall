@@ -6,17 +6,44 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ## Setup
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. The installer below needs `curl`, `tar`, and `sha256sum` and supports Linux on x86-64 and ARM64. On other platforms, download a build from the [Stockfish releases](https://github.com/official-stockfish/Stockfish/releases) and pass `--engine /path/to/stockfish`.
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. Run these commands from the checkout in a Linux or macOS terminal or in Windows PowerShell:
 
 ```sh
-sh scripts/install-stockfish.sh
 uv sync --locked
+uv run --locked python scripts/install-stockfish.py
 uv run --locked python chess_live.py --serve
 ```
+
+The installer checks the SHA-256 of the [official Stockfish archive](https://stockfishchess.org/download/) and verifies the UCI handshake before replacing an existing engine. Use a native build of Python for your machine.
+
+| Platform | Supported builds | Install location |
+|---|---|---|
+| Linux (glibc) | x86-64, ARM64, RISC-V 64 | `.engine/stockfish` |
+| macOS | Intel and Apple Silicon | `.engine/stockfish` |
+| Windows | x86-64 and ARM64 | `.engine/stockfish.exe` |
+
+Use `--engine` to select a specific executable, for example `--engine "C:\Chess Engines\stockfish.exe"` in PowerShell. Without it, Flagfall looks for the pinned install in `.engine/` and then searches `PATH` for `stockfish` (or `stockfish.exe` on Windows). You can skip the installer if Stockfish is already on `PATH`, for example after `brew install stockfish` on macOS. On Alpine Linux, use your distro's Stockfish package or a custom build. If `uv` is unavailable, you can run `scripts/install-stockfish.py` directly with Python 3.11 or newer to install the engine.
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Use `--port` to pick another port, or omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
 
 For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
+
+### Run `chess` from any directory
+
+Replace the repo path in one of these shell functions. Save it in your shell startup file (`~/.bashrc`, `~/.zshrc`, or your PowerShell `$PROFILE`) to use `chess` in new terminals. An existing launcher can still be used.
+
+```sh
+chess() {
+    uv run --locked --project "/absolute/path/to/flagfall" python "/absolute/path/to/flagfall/chess_live.py" "$@"
+}
+```
+
+```powershell
+function chess {
+    $repo = 'C:\Projects\flagfall'
+    uv run --locked --project $repo python "$repo/chess_live.py" @args
+}
+```
 
 ## Following a feed
 
@@ -46,7 +73,7 @@ If the Lichess broadcast is unavailable, download the [championship PGN from The
 
 Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard chess FEN. Click or drag pieces. With the board focused, use the arrow keys to move between squares and Enter or Space to select one. Use the move list, the controls under the board, or `←` and `→` outside the board to step back. Play a different move to start a variation. The original continuation stays in the list beside the move where the lines diverge. Click a variation to switch to it, then step forward to pick up its saved continuation. All branches and your viewed position survive a reload in the same tab. Resetting the board or loading a new FEN asks before clearing your moves.
 
-If you have the `chess` launcher, run `chess --analysis` and open the private link it prints. For a self-hosted Worker, use the [publish token](#cloudflare-workers) with the CLI:
+If your `chess` launcher is configured to publish, run `chess --analysis` and open the private link it prints. Otherwise, set the [publish token](#cloudflare-workers) and give the CLI your Worker's endpoint:
 
 ```sh
 uv run --locked python chess_live.py --analysis --publish-url https://your-hostname/publish
@@ -110,11 +137,22 @@ An exact tablebase result takes priority on the live board and in replay, even w
 
 ### Cloudflare Workers
 
-Needs [Bun](https://bun.sh), `jq`, a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `wrangler.toml` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo. Wrangler builds the browser bundle before each deploy.
+Needs [Bun](https://bun.sh), a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `wrangler.toml` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo. Wrangler builds the browser bundle before each deploy.
+
+On Linux or macOS, the token command uses `jq`:
 
 ```sh
-bunx wrangler@4.171.1 deploy --secrets-file /path/to/worker-secrets.json
+bunx wrangler@4.172.1 deploy --secrets-file /path/to/worker-secrets.json
 export FLAGFALL_PUBLISH_TOKEN="$(jq -er .PUBLISH_TOKEN /path/to/worker-secrets.json)"
+uv run --locked python chess_live.py --publish-url https://your-hostname/publish
+```
+
+In PowerShell:
+
+```powershell
+$secrets = 'C:\path\to\worker-secrets.json'
+bunx wrangler@4.172.1 deploy --secrets-file $secrets
+$env:FLAGFALL_PUBLISH_TOKEN = (Get-Content -Raw $secrets | ConvertFrom-Json).PUBLISH_TOKEN
 uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ```
 
@@ -132,7 +170,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Feed and engine choices
 
-- Flagfall [pins an official Stockfish development build](scripts/stockfish-release.env). The installer verifies the archive against the upstream SHA-256 digest. When upstream removes an older development archive, the installer builds the pinned commit instead using `git`, `make`, and `g++`. NNUE is embedded in the executable. To use the [stable Stockfish 19 release](https://github.com/official-stockfish/Stockfish/releases/tag/sf_19), pass its executable with `--engine`.
+- Flagfall [pins an official Stockfish development build](scripts/stockfish-release.env). When upstream removes an older development archive, the installer builds the pinned commit on Linux (`git`, `make`, `g++`) and macOS (`git`, `make`, Xcode Command Line Tools). On Windows, pull the newer pin or use a [stable release](https://stockfishchess.org/download/) with `--engine`. Stockfish's [build instructions](https://official-stockfish.github.io/docs/stockfish-wiki/Compiling-from-source.html) cover compiling your own binary.
 - Lichess documents [tournament and round PGN streams](https://lichess.org/api#tag/broadcasts/GET/api/stream/broadcast/tour/{broadcastTourId}.pgn). Flagfall uses the moves, clocks, result, player titles and ratings, and opening when they appear in the PGN. It sends the full move history to one native UCI process. On disconnect it backs off and reconnects. On HTTP 429 it waits at least 60 seconds. The public championship stream works without a token. For authenticated access, set `LICHESS_TOKEN` to a Lichess token with `study:read` scope.
 - [Chess.com Events](https://www.chess.com/events/2026-fide-chess-world-championship/games) covers the same match. Its [PubAPI](https://www.chess.com/news/view/published-data-api) does not document a live move-by-move endpoint for this over-the-board event.
 
@@ -145,7 +183,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
 
 ## Performance baseline
 
@@ -169,7 +207,7 @@ bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
-The [Stockfish updates workflow](.github/workflows/stockfish-update.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It opens or refreshes one pull request. After merging, pull the changes, run `sh scripts/install-stockfish.sh`, and restart `chess` to use the new engine.
+The [Stockfish updates workflow](.github/workflows/stockfish-update.yml) uses `actions/checkout` v7.0.1. It checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It opens or refreshes one pull request with the source commit and all six archive checksums. After merging, pull the changes, run `uv run --locked python scripts/install-stockfish.py`, and restart `chess` to use the new engine.
 
 ## License
 
@@ -177,7 +215,7 @@ Flagfall is licensed under [GPL-3.0-or-later](LICENSE). [Stockfish's source](htt
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
 
-The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.1), [@badrap/result](https://github.com/badrap/result), four [Lucide](https://lucide.dev/) icons, and an adaptation of Scalachess's phase divider. See [third-party licenses](web/assets/third-party-licenses.txt).
+The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.2), [@badrap/result](https://github.com/badrap/result), four [Lucide](https://lucide.dev/) icons, and an adaptation of Scalachess's phase divider. See [third-party licenses](web/assets/third-party-licenses.txt).
 
 The board uses the [Maestro](https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro) pieces by sadsnake1 from Lichess, unmodified, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). That license allows noncommercial use only, so replace the pieces in `web/assets/pieces/` before any commercial use.
 

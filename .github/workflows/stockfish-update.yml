@@ -19,7 +19,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -60,10 +60,20 @@ jobs:
               | .digest | strings | select(test("^sha256:[0-9a-f]{64}$"))
               | sub("^sha256:"; "")' <<< "$latest"
           }
-          x86_64_digest=$(asset_digest stockfish-linux-x86-64-universal.tar.gz)
-          arm64_digest=$(asset_digest stockfish-linux-arm64-universal.tar.gz)
-          printf 'release=%s\nsource_commit=%s\nx86_64_digest=%s\narm64_digest=%s\n' \
-            "$tag" "$commit" "$x86_64_digest" "$arm64_digest" > scripts/stockfish-release.env
+          {
+            printf 'release=%s\nsource_commit=%s\n' "$tag" "$commit"
+            while read -r key asset; do
+              digest=$(asset_digest "$asset")
+              printf '%s=%s\n' "$key" "$digest"
+            done <<'ASSETS'
+          x86_64_digest stockfish-linux-x86-64-universal.tar.gz
+          arm64_digest stockfish-linux-arm64-universal.tar.gz
+          riscv64_digest stockfish-linux-riscv64-universal.tar.gz
+          macos_digest stockfish-macos-universal.tar.gz
+          windows_x86_64_digest stockfish-windows-x86-64-universal.zip
+          windows_arm64_digest stockfish-windows-arm64-universal.zip
+          ASSETS
+          } > scripts/stockfish-release.env
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - name: Open or update the Stockfish pull request
@@ -76,6 +86,6 @@ jobs:
           commit-message: 'chore: update Stockfish to ${{ steps.stockfish.outputs.tag }}'
           title: 'chore: update Stockfish to ${{ steps.stockfish.outputs.tag }}'
           body: |
-            Updates the pinned source commit and Linux x86-64 and ARM64 archive checksums for [Stockfish ${{ steps.stockfish.outputs.tag }}](https://github.com/official-stockfish/Stockfish/releases/tag/${{ steps.stockfish.outputs.tag }}).
+            Updates the pinned source commit and Linux, macOS, and Windows archive checksums for [Stockfish ${{ steps.stockfish.outputs.tag }}](https://github.com/official-stockfish/Stockfish/releases/tag/${{ steps.stockfish.outputs.tag }}).
 
-            After merging, pull the changes, run `sh scripts/install-stockfish.sh`, and restart `chess`.
+            After merging, pull the changes, run `uv run --locked python scripts/install-stockfish.py`, and restart `chess`.

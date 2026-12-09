@@ -5,6 +5,6 @@
     "build": "bun build browser/broadcast-data.js browser/analysis.js --target=browser --format=esm --minify --outdir=web/assets --external '/assets/*'"
   },
   "dependencies": {
-    "chessops": "0.15.1"
+    "chessops": "0.15.2"
   }
 }
