@@ -78,7 +78,7 @@ def stage_update(tag, executable, directory):
 
 def start_windows_update(staged, executable, tag, env):
     script = base64.b64encode(WINDOWS_REPLACE.encode("utf-16-le")).decode("ascii")
-    powershell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     return subprocess.Popen([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", script],
                             env=dict(env, FLAGFALL_UPDATE_SOURCE=str(staged), FLAGFALL_UPDATE_TARGET=str(executable),
                                      FLAGFALL_UPDATE_TAG=tag, PYINSTALLER_RESET_ENVIRONMENT="1"))
