@@ -1,0 +1,175 @@
+name: Stockfish releases
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+concurrency: stockfish-release
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.stockfish.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the next official Stockfish build
+        id: stockfish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          upstream=repos/official-stockfish/Stockfish
+          source scripts/stockfish-release.env
+
+          latest=$(gh api "$upstream/releases" | jq -c '
+            map(select(.prerelease and (.draft | not) and
+              (.tag_name | test("^stockfish-dev-[0-9]{8}-[0-9a-f]{8}$"))))
+            | max_by(.published_at) // empty')
+          if [[ -z "$latest" ]]; then
+            echo 'No published development build found.'
+            exit 0
+          fi
+
+          tag=$(jq -r .tag_name <<< "$latest")
+          if [[ "$tag" != "$release" ]]; then
+            commit=$(gh api "$upstream/commits/$tag" --jq .sha)
+            [[ "$commit" =~ ^[0-9a-f]{40}$ && "${commit:0:8}" == "${tag##*-}" ]]
+            status=$(gh api --method GET "$upstream/compare/$source_commit...$commit" -f per_page=1 --jq .status)
+            if [[ "$status" != 'ahead' ]]; then
+              echo "$tag is $status relative to $release."
+              exit 0
+            fi
+          fi
+
+          if [[ $(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null) == false ]]; then
+            echo "$tag is already published."
+            exit 0
+          fi
+
+          if [[ "$tag" != "$release" ]]; then
+            asset_digest() {
+              jq -er --arg asset "$1" '
+                .assets[] | select(.name == $asset and .state == "uploaded")
+                | .digest | strings | select(test("^sha256:[0-9a-f]{64}$"))
+                | sub("^sha256:"; "")' <<< "$latest"
+            }
+            {
+              printf 'release=%s\nsource_commit=%s\n' "$tag" "$commit"
+              while read -r key asset; do
+                digest=$(asset_digest "$asset")
+                printf '%s=%s\n' "$key" "$digest"
+              done <<'ASSETS'
+          x86_64_digest stockfish-linux-x86-64-universal.tar.gz
+          arm64_digest stockfish-linux-arm64-universal.tar.gz
+          riscv64_digest stockfish-linux-riscv64-universal.tar.gz
+          macos_digest stockfish-macos-universal.tar.gz
+          windows_x86_64_digest stockfish-windows-x86-64-universal.zip
+          windows_arm64_digest stockfish-windows-arm64-universal.zip
+          ASSETS
+            } > scripts/stockfish-release.env
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.stockfish.outputs.tag != ''
+        with:
+          name: stockfish-pin
+          path: scripts/stockfish-release.env
+          if-no-files-found: error
+          overwrite: true
+
+  build:
+    if: needs.check.outputs.tag != ''
+    needs: check
+    name: Build and test (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            runner: ubuntu-22.04
+          - name: macos-arm64
+            runner: macos-15
+          - name: windows-x64
+            runner: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stockfish-pin
+          path: scripts
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.13'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: uv run --locked python -m unittest discover -s tests
+      - run: uv run --locked --group bundle python scripts/build-chess.py
+      - name: Test the release archive
+        shell: bash
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          PLATFORM: ${{ matrix.name }}
+        run: uv run --locked python scripts/check-chess-release.py "dist/flagfall-$TAG-$PLATFORM.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flagfall-${{ matrix.name }}
+          path: dist/flagfall-${{ needs.check.outputs.tag }}-${{ matrix.name }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stockfish-pin
+          path: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: flagfall-*
+          merge-multiple: true
+      - name: Update the pin and publish the tested archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          git add scripts/stockfish-release.env
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore: update Stockfish to $TAG"
+          fi
+          commit=$(git rev-parse HEAD)
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+
+          cd dist
+          sha256sum flagfall-*.zip > SHA256SUMS
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$commit" --title "$TAG" --draft \
+              --notes "Flagfall CLI built against [Stockfish $TAG](https://github.com/official-stockfish/Stockfish/releases/tag/$TAG). Run \`chess install-engine\` after extracting the archive."
+          fi
+          target=$(gh release view "$TAG" --json targetCommitish,isDraft --jq 'select(.isDraft) | .targetCommitish')
+          [[ "$target" == "$commit" ]]
+          gh release upload "$TAG" flagfall-*.zip SHA256SUMS --clobber
+          gh release edit "$TAG" --draft=false --latest

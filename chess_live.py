@@ -19,14 +19,14 @@ import chess.pgn
 import psutil
 
 from analysis_cache import AnalysisCache
+from release_update import update_main
+from stockfish import ENGINE_NAME, install_main, installed_engine, restore_system_libraries
 from viewer import Viewer, publish, serve
 
 LICHESS = "https://lichess.org"
 MASTERS_URL = "https://explorer.lichess.org/masters"
 USER_AGENT = "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"
 WORLD_CHAMPIONSHIP = "qfkdt8mn"
-ENGINE_NAME = "stockfish.exe" if os.name == "nt" else "stockfish"
-DEFAULT_ENGINE = Path(__file__).resolve().parent / ".engine" / ENGINE_NAME
 PGN_OPTIONS = {"clocks": "true", "comments": "false"}
 PGN_SEPARATOR = b"\n\n\n"
 MIB = 1024 * 1024
@@ -578,8 +578,9 @@ def resource_limits():
 def find_engine(explicit_path):
     if explicit_path is not None:
         return explicit_path.expanduser().resolve()
-    if DEFAULT_ENGINE.is_file():
-        return DEFAULT_ENGINE.resolve()
+    pinned = installed_engine()
+    if pinned.is_file():
+        return pinned.resolve()
     # Windows can implicitly search the working directory when starting executables.
     # Only use absolute PATH entries for automatic discovery on every platform.
     for entry in os.get_exec_path():
@@ -587,8 +588,9 @@ def find_engine(explicit_path):
         candidate = directory / ENGINE_NAME
         if directory.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate.resolve()
-    raise ValueError("Stockfish not found. Run `uv run --locked python scripts/install-stockfish.py`, "
-                     "add Stockfish to PATH, or pass its executable with --engine.")
+    install_command = "chess install-engine" if getattr(sys, "frozen", False) else "uv run --locked python scripts/install-stockfish.py"
+    raise ValueError(f"Stockfish not found. Run `{install_command}`, add Stockfish to PATH, "
+                     "or pass its executable with --engine.")
 
 
 async def run(args):
@@ -692,7 +694,20 @@ def positive_seconds(value):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Follow a chess broadcast or analyse your own moves with Stockfish.")
+    arguments = sys.argv[1:]
+    command = arguments[0] if arguments else None
+    if command in ("install-engine", "update"):
+        parser = argparse.ArgumentParser(prog=f"{Path(sys.argv[0]).name} {command}")
+        if command == "update":
+            parser.description = "Update an installed Flagfall executable and its Stockfish engine."
+            parser.parse_args(arguments[1:])
+            return update_main()
+        parser.description = "Install the pinned Stockfish build for this machine."
+        parser.add_argument("--if-needed", action="store_true", help="skip if the pinned build is already installed")
+        return install_main(parser.parse_args(arguments[1:]).if_needed)
+
+    parser = argparse.ArgumentParser(description="Follow a chess broadcast or analyse your own moves with Stockfish.",
+                                     epilog="Commands: install-engine downloads pinned Stockfish; update upgrades a released binary.")
     parser.add_argument("--event", default=WORLD_CHAMPIONSHIP, help="Lichess tournament ID (default: 2026 World Championship)")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--round", help="Lichess round ID or World Championship game number")
@@ -709,7 +724,7 @@ def main():
     parser.add_argument("--multipv", type=positive_int, default=3, help="number of candidate lines (default: 3)")
     parser.add_argument("--no-explorer", action="store_true", help="skip Lichess Masters database lookups")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
-    args = parser.parse_args()
+    args = parser.parse_args(arguments)
     if args.analysis and (not args.publish_url or args.serve or args.once or args.event != WORLD_CHAMPIONSHIP):
         parser.error("--analysis requires --publish-url and cannot be combined with --serve, --once, or another event")
     if not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
@@ -742,4 +757,5 @@ def main():
 
 
 if __name__ == "__main__":
+    restore_system_libraries()
     raise SystemExit(main())

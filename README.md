@@ -6,6 +6,22 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ## Setup
 
+### Download `chess`
+
+Get the archive for your system from [GitHub Releases](https://github.com/AaravJuneja/flagfall/releases). Builds are available for Linux x86-64 (glibc 2.35 or newer), Apple Silicon macOS, and Windows x86-64. Extract `chess` (`chess.exe` on Windows) into a directory on your `PATH`. The binary includes the local viewer and runs without a checkout, Python, uv, or Bun.
+
+```sh
+chess install-engine
+chess --serve
+chess --pgn match.pgn
+```
+
+The binary installs Stockfish under `$XDG_DATA_HOME/flagfall` (default `~/.local/share/flagfall`) on Linux, `~/Library/Application Support/Flagfall` on macOS, or `%LOCALAPPDATA%\Flagfall` on Windows. It checks there before searching `PATH`; use `--engine` to choose another build. The CLI options below are the same for `chess` and the checkout command `uv run --locked python chess_live.py`.
+
+When a release is available, run `chess update` to verify and replace the executable and install its pinned Stockfish build. Run it from a terminal after stopping any running Flagfall analysis. Keep the executable in a directory you can write to so updates can replace it in place.
+
+### Run from a checkout
+
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. Run these commands from the checkout in a Linux or macOS terminal or in Windows PowerShell:
 
 ```sh
@@ -28,7 +44,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves
 
 For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
 
-### Run `chess` from any directory
+### Run a checkout as `chess` from any directory
 
 Replace the repo path in one of these shell functions. Save it in your shell startup file (`~/.bashrc`, `~/.zshrc`, or your PowerShell `$PROFILE`) to use `chess` in new terminals. An existing launcher can still be used.
 
@@ -207,7 +223,9 @@ bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
-The [Stockfish updates workflow](.github/workflows/stockfish-update.yml) uses `actions/checkout` v7.0.1. It checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It opens or refreshes one pull request with the source commit and all six archive checksums. After merging, pull the changes, run `uv run --locked python scripts/install-stockfish.py`, and restart `chess` to use the new engine.
+The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested binaries and their SHA-256 checksums. The GitHub release and tag use the official Stockfish tag, and every archive includes that tag in its filename. An already published build is skipped.
+
+From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`.
 
 ## License
 
