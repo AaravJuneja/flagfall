@@ -8,7 +8,15 @@ Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fi
 
 ### Download `chess`
 
-Get the archive for your system from [GitHub Releases](https://github.com/AaravJuneja/flagfall/releases). Builds are available for Linux x86-64 (glibc 2.35 or newer), Apple Silicon macOS, and Windows x86-64. Extract `chess` (`chess.exe` on Windows) into a directory on your `PATH`. The binary includes the local viewer and runs without a checkout, Python, uv, or Bun.
+Get the archive for your system from the [latest GitHub release](https://github.com/AaravJuneja/flagfall/releases/latest). The filename includes its Stockfish build tag and platform:
+
+| Archive suffix | System |
+|---|---|
+| `linux-x64.zip` | Linux x86-64 with glibc 2.35 or newer |
+| `macos-arm64.zip` | Apple Silicon macOS |
+| `windows-x64.zip` | Windows x86-64 |
+
+Compare the archive's SHA-256 with `SHA256SUMS` on the release page, then extract `chess` (`chess.exe` on Windows) into a directory on your `PATH`. The binary includes the local viewer and runs without a checkout, Python, uv, or Bun. The macOS build is not notarized. If macOS blocks the first launch, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445).
 
 ```sh
 chess install-engine
@@ -18,7 +26,9 @@ chess --pgn match.pgn
 
 The binary installs Stockfish under `$XDG_DATA_HOME/flagfall` (default `~/.local/share/flagfall`) on Linux, `~/Library/Application Support/Flagfall` on macOS, or `%LOCALAPPDATA%\Flagfall` on Windows. It checks there before searching `PATH`; use `--engine` to choose another build. The CLI options below are the same for `chess` and the checkout command `uv run --locked python chess_live.py`.
 
-When a release is available, run `chess update` to verify and replace the executable and install its pinned Stockfish build. Run it from a terminal after stopping any running Flagfall analysis. Keep the executable in a directory you can write to so updates can replace it in place.
+### Update an installed binary
+
+Run `chess update` for subsequent releases. It verifies the downloaded archive against the release checksum, replaces the executable, and installs the new release's pinned engine. Stop running Flagfall sessions first and keep `chess` in a directory you can write to. On Windows, let the replacement finish in the terminal before starting another session. The update keeps your settings and existing checkpoints. The new engine starts its own checkpoints.
 
 ### Run from a checkout
 
@@ -44,7 +54,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves
 
 For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
 
-### Run a checkout as `chess` from any directory
+### Run `chess` from any directory
 
 Replace the repo path in one of these shell functions. Save it in your shell startup file (`~/.bashrc`, `~/.zshrc`, or your PowerShell `$PROFILE`) to use `chess` in new terminals. An existing launcher can still be used.
 

@@ -1,4 +1,5 @@
 import os
+import shutil
 import socket
 import stat
 import subprocess
@@ -9,6 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
 from urllib.request import urlopen
+
+import psutil
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from release_update import start_windows_update
+from stockfish import stockfish_pin
 
 
 def check(archive, work):
@@ -43,6 +51,7 @@ def check(archive, work):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
+    replacement = None
     with subprocess.Popen([*command, "--serve", "--port", str(port)], cwd=work, env=env) as viewer:
         try:
             origin = f"http://127.0.0.1:{port}"
@@ -59,16 +68,31 @@ def check(archive, work):
             for page in ("/analysis/", "/assets/analysis.js", "/assets/broadcast-data.js"):
                 with urlopen(origin + page, timeout=5) as response:
                     assert len(response.read()) > 1000, page
+            if os.name == "nt":
+                staged = work / "replacement" / name
+                staged.parent.mkdir()
+                shutil.copy2(executable, staged)
+                replacement = start_windows_update(staged, executable, stockfish_pin()["release"], env)
         finally:
             if viewer.poll() is None:
                 if os.name == "nt":
+                    children = psutil.Process(viewer.pid).children(recursive=True)
                     subprocess.run(["taskkill", "/PID", str(viewer.pid), "/T", "/F"], check=False, timeout=10)
+                    _, alive = psutil.wait_procs(children, timeout=10)
+                    assert not alive, alive
                 else:
                     viewer.terminate()
             try:
                 viewer.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 viewer.kill()
+    if replacement is not None:
+        with replacement:
+            try:
+                assert replacement.wait(timeout=30) == 0, "Windows self-update failed"
+            except subprocess.TimeoutExpired:
+                replacement.kill()
+                raise
 
 
 if __name__ == "__main__":

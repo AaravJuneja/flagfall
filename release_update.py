@@ -76,6 +76,14 @@ def stage_update(tag, executable, directory):
     return staged
 
 
+def start_windows_update(staged, executable, tag, env):
+    script = base64.b64encode(WINDOWS_REPLACE.encode("utf-16-le")).decode("ascii")
+    powershell = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    return subprocess.Popen([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", script],
+                            env=dict(env, FLAGFALL_UPDATE_SOURCE=str(staged), FLAGFALL_UPDATE_TARGET=str(executable),
+                                     FLAGFALL_UPDATE_TAG=tag, PYINSTALLER_RESET_ENVIRONMENT="1"))
+
+
 def update():
     if not getattr(sys, "frozen", False):
         raise ValueError("Run git pull to update a checkout, then run install-engine")
@@ -93,12 +101,8 @@ def update():
         directory = Path(mkdtemp(prefix=".chess-update-", dir=executable.parent))
         try:
             staged = stage_update(tag, executable, directory)
-            script = base64.b64encode(WINDOWS_REPLACE.encode("utf-16-le")).decode("ascii")
-            powershell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             print(f"Installing Flagfall {tag} after this process exits...", flush=True)
-            subprocess.Popen([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", script],
-                             env=dict(env, FLAGFALL_UPDATE_SOURCE=str(staged), FLAGFALL_UPDATE_TARGET=str(executable),
-                                      FLAGFALL_UPDATE_TAG=tag))
+            start_windows_update(staged, executable, tag, os.environ)
         except BaseException:
             shutil.rmtree(directory)
             raise

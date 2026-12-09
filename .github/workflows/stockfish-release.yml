@@ -85,6 +85,7 @@ jobs:
           path: scripts/stockfish-release.env
           if-no-files-found: error
           overwrite: true
+          retention-days: 1
 
   build:
     if: needs.check.outputs.tag != ''
@@ -131,6 +132,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+          retention-days: 1
 
   publish:
     needs: [check, build]
@@ -159,9 +161,9 @@ jobs:
           if ! git diff --cached --quiet; then
             git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
               commit -m "chore: update Stockfish to $TAG"
+            git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
           fi
           commit=$(git rev-parse HEAD)
-          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
 
           cd dist
           sha256sum flagfall-*.zip > SHA256SUMS
