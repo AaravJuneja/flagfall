@@ -20,15 +20,17 @@ export default {
       return env.FEED.getByName("broadcast").fetch(request);
     }
     if (url.pathname === "/analysis/position" || url.pathname === "/analysis/engine") {
-      const session = request.headers.get("X-Flagfall-Session") ?? "";
-      if (!/^[A-Za-z0-9_-]{32}$/.test(session) ||
-          (url.pathname === "/analysis/engine" && !publisherAuthorized(request, env))) {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+      const engine = url.pathname === "/analysis/engine";
+      const [protocol, boardSession] = (request.headers.get("Sec-WebSocket-Protocol") ?? "").split(/,\s*/);
+      const session = engine ? request.headers.get("X-Flagfall-Session") : protocol === "flagfall" ? boardSession : null;
+      if (!/^[A-Za-z0-9_-]{32}$/.test(session ?? "") || (engine && !publisherAuthorized(request, env))) {
         return new Response(null, { status: 401 });
       }
       return env.ANALYSIS.getByName(session).fetch(request);
     }
     if (url.pathname === "/events") {
-      if (request.method !== "GET") return new Response(null, { status: 405 });
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
       return env.FEED.getByName("broadcast").fetch(request);
     }
     if (url.pathname === "/sesse") {
@@ -125,31 +127,12 @@ async function sesseReport(path, ttl, origin, ctx) {
   return response;
 }
 
-function event(name, value) {
-  return `event: ${name}\ndata: ${JSON.stringify(value)}\n\n`;
-}
-
-// Serialize each update once so every connected viewer reuses the same strings.
-function frames(update) {
-  const games = update?.games ?? [];
-  return {
-    received: update?.received ?? 0,
-    status: update ? event("status", update.status) : null,
-    games: games.map((game) => [game.id, event("game", game)]),
-    roster: event("games", games.map((game) => game.id)),
-  };
-}
-
-const pausedFrame = event("status", paused);
-
 export class Feed extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
-    this.frames = frames(null);
-    this.listeners = new Set();
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
       this.update = await ctx.storage.get("latest");
-      this.frames = frames(this.update);
     });
   }
 
@@ -170,59 +153,25 @@ export class Feed extends DurableObject {
         ["searching", "restoring"].includes(game.analysis_state) ? { ...game, analysis_state: "paused" } : game
       )) : payload.games;
       const update = { status: payload.status, games, received: Date.now() };
+      const previous = new Map((this.update?.games ?? []).map((game) => [game.id, JSON.stringify(game)]));
       await this.ctx.storage.put("latest", update);
       this.update = update;
-      this.frames = frames(update);
-      for (const notify of this.listeners) notify();
+      const frame = this.frame(games.filter((game) => previous.get(game.id) !== JSON.stringify(game)));
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket.readyState === WebSocket.OPEN) socket.send(frame);
+      }
       return new Response(null, { status: 204 });
     }
 
-    let lastStatus;
-    let lastRoster;
-    const lastGames = new Map();
-    const listeners = this.listeners;
-    let resume;
-    let timer;
-    const wake = () => resume?.();
-    return new Response(new ReadableStream({
-      pull: async (controller) => {
-        const current = this.frames;
-        const stale = !current.status || Date.now() - current.received >= PUBLISH_TIMEOUT;
-        const status = stale ? pausedFrame : current.status;
-        let chunk = status === lastStatus ? "" : status;
-        lastStatus = status;
-        for (const [id, data] of current.games) {
-          if (lastGames.get(id) !== data) chunk += data;
-          lastGames.set(id, data);
-        }
-        if (current.roster !== lastRoster) {
-          chunk += current.roster;
-          lastRoster = current.roster;
-          const ids = new Set(current.games.map(([id]) => id));
-          for (const id of lastGames.keys()) {
-            if (!ids.has(id)) lastGames.delete(id);
-          }
-        }
-        if (!chunk) {
-          await new Promise((resolve) => {
-            resume = resolve;
-            listeners.add(wake);
-            timer = setTimeout(resolve, 15_000);
-          });
-          listeners.delete(wake);
-          clearTimeout(timer);
-          resume = null;
-          chunk = ": keepalive\n\n";
-        }
-        if (controller.desiredSize !== null) controller.enqueue(encoder.encode(chunk));
-      },
-      cancel() {
-        listeners.delete(wake);
-        clearTimeout(timer);
-        wake();
-      },
-    }), {
-      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform" },
-    });
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    server.send(this.frame(this.update?.games ?? []));
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  frame(games) {
+    const expiresIn = Math.max(0, (this.update?.received ?? 0) + PUBLISH_TIMEOUT - Date.now());
+    return JSON.stringify({ expiresIn, status: expiresIn > 0 ? this.update.status : paused,
+      games, ids: (this.update?.games ?? []).map((game) => game.id) });
   }
 }

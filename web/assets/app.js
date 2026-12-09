@@ -1,4 +1,5 @@
 import { createBoard, displayEval, el, parseFen, TABLEBASE_WIN, whiteShare } from "./board.js";
+import { connectRelay } from "./relay.js";
 
 const LOW_TIME_SECONDS = 300;
 const params = new URLSearchParams(location.search);
@@ -186,9 +187,7 @@ function scoreAt(game, ply) {
   return ply === 0 && !game.starting_fen ? { text: "+0.15" } : null;
 }
 
-function judgeMove(game, index) {
-  const before = scoreAt(game, index);
-  const after = scoreAt(game, index + 1);
+function judgeMove(game, index, before = scoreAt(game, index), after = scoreAt(game, index + 1)) {
   const best = before?.best ?? null;
   const scores = [parseScore(before?.text), parseScore(after?.text)];
   const kind = scores[0] && scores[1] ? judgement(scores[0], scores[1], (index % 2 === 0) === startsWhite(game)) : null;
@@ -565,9 +564,9 @@ function renderMoves(game, switched) {
     return;
   }
 
-  const judged = moves.map((_, index) => judgeMove(game, index));
-  const scores = Array.from({ length: moves.length + 1 }, (_, ply) => scoreAt(game, ply)?.text ?? null);
-  renderSummary(game, scores, judged);
+  const scores = Array.from({ length: moves.length + 1 }, (_, ply) => scoreAt(game, ply));
+  const judged = moves.map((_, index) => judgeMove(game, index, scores[index], scores[index + 1]));
+  renderSummary(game, scores.map((score) => score?.text ?? null), judged);
   patchMoves(list, game, judged.map(({ kind }) => kind), live ? moves.length - 1 : state.ply - 1);
   queueMoveScroll();
 }
@@ -1094,17 +1093,6 @@ function stopMirror() {
   select(stay ? state.selectedId : latestGameId(), { pinned: state.pinned });
 }
 
-function parse(event) {
-  try {
-    return JSON.parse(event.data);
-  } catch {
-    return null;
-  }
-}
-
-let source = null;
-let retryMs = 1000;
-
 function updateBrowsePublisher(update) {
   const game = state.games.get(state.selectedId);
   const ply = state.ply ?? game?.moves.length;
@@ -1123,16 +1111,14 @@ function updateBrowsePublisher(update) {
 }
 
 function connect() {
-  source = new EventSource("/events");
-  source.addEventListener("open", () => {
-    retryMs = 1000;
-    if (browseMode) return;
-    state.link = "open";
-    renderLink();
-  });
-  source.addEventListener("status", (event) => {
-    const status = parse(event);
-    if (!status) return;
+  const stale = { state: "publisher_offline", message: "Waiting for the local engine" };
+  let expiry;
+  let statusKey;
+
+  function showStatus(status) {
+    const key = JSON.stringify(status);
+    if (key === statusKey) return;
+    statusKey = key;
     const offline = status.state === "publisher_offline";
     if (browseMode) {
       updateBrowsePublisher(() => { browsePublisher.online = !offline; });
@@ -1149,50 +1135,50 @@ function connect() {
     const view = viewedGame();
     if (changed && view?.reviewing) analyseReview(state.games.get(view.id), view.fen);
     else renderLines(view);
-  });
-  source.addEventListener("game", (event) => {
-    const game = parse(event);
-    if (!game?.id) return;
-    if (browseMode) {
-      updateBrowsePublisher(() => browsePublisher.games.set(game.id, game));
-      return;
-    }
-    if (mirror.active) mirror.retained.set(game.id, game);
-    else onGame(game);
-  });
-  source.addEventListener("games", (event) => {
-    const roster = parse(event);
-    if (!Array.isArray(roster) || mirror.active) return;
-    const ids = new Set(roster);
-    if (browseMode) {
-      updateBrowsePublisher(() => {
-        for (const id of browsePublisher.games.keys()) if (!ids.has(id)) browsePublisher.games.delete(id);
-      });
-      return;
-    }
-    let changed = false;
-    for (const id of state.games.keys()) {
-      if (!ids.has(id)) {
-        state.games.delete(id);
-        changed = true;
+  }
+
+  connectRelay("/events", {
+    onMessage({ status, expiresIn, games, ids }) {
+      clearTimeout(expiry);
+      expiry = expiresIn > 0 ? setTimeout(() => showStatus(stale), expiresIn) : null;
+      showStatus(status);
+      const roster = new Set(ids);
+      if (browseMode) {
+        if (games.length || browsePublisher.games.size !== roster.size) {
+          updateBrowsePublisher(() => {
+            for (const game of games) browsePublisher.games.set(game.id, game);
+            for (const id of browsePublisher.games.keys()) if (!roster.has(id)) browsePublisher.games.delete(id);
+          });
+        }
+        return;
       }
-    }
-    if (!changed) return;
-    if (state.pinned && state.games.has(state.selectedId)) renderGames();
-    else select(latestGameId(), { pinned: false });
-  });
-  source.addEventListener("error", () => {
-    if (browseMode) updateBrowsePublisher(() => { browsePublisher.online = false; });
-    else {
-      state.link = "lost";
-      renderLink();
-      renderLines(viewedGame());
-    }
-    if (source.readyState === EventSource.CLOSED) {
-      source.close();
-      setTimeout(connect, retryMs);
-      retryMs = Math.min(retryMs * 2, 30000);
-    }
+      if (mirror.active) {
+        for (const game of games) mirror.retained.set(game.id, game);
+        for (const id of mirror.retained.keys()) if (!roster.has(id)) mirror.retained.delete(id);
+        return;
+      }
+      for (const game of games) onGame(game);
+      let changed = false;
+      for (const id of state.games.keys()) {
+        if (!roster.has(id)) {
+          state.games.delete(id);
+          changed = true;
+        }
+      }
+      if (!changed) return;
+      if (state.pinned && state.games.has(state.selectedId)) renderGames();
+      else select(latestGameId(), { pinned: false });
+    },
+    onClose() {
+      statusKey = null;
+      if (browseMode) updateBrowsePublisher(() => { browsePublisher.online = false; });
+      else if (!mirror.active) {
+        state.link = "lost";
+        renderLink();
+        renderLines(viewedGame());
+        if (!expiry) showStatus(stale);
+      }
+    },
   });
 }
 

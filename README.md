@@ -44,7 +44,7 @@ If the Lichess broadcast is unavailable, download the [championship PGN from The
 
 ### Your own positions
 
-Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard chess FEN. Click or drag pieces. With the board focused, use the arrow keys to move between squares and Enter or Space to select one. Step back through the move list to explore an earlier position. Playing a different move replaces the later moves. The draft survives a reload in the same tab.
+Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard chess FEN. Click or drag pieces. With the board focused, use the arrow keys to move between squares and Enter or Space to select one. Use the move list, the controls under the board, or `←` and `→` outside the board to step back. Play a different move to start a variation. The original continuation stays in the list beside the move where the lines diverge. Click a variation to switch to it, then step forward to pick up its saved continuation. All branches and your viewed position survive a reload in the same tab. Resetting the board or loading a new FEN asks before clearing your moves.
 
 If you have the `chess` launcher, run `chess --analysis` and open the private link it prints. For a self-hosted Worker, use the [publish token](#cloudflare-workers) with the CLI:
 
@@ -52,7 +52,7 @@ If you have the `chess` launcher, run `chess --analysis` and open the private li
 uv run --locked python chess_live.py --analysis --publish-url https://your-hostname/publish
 ```
 
-Native Stockfish searches the position you are viewing and shares checkpoints with broadcast analysis. Click a candidate to play its first move. `Ctrl+C` stops the engine session. Anyone with the private link can use that session while it is running. Eligible endgame FENs are also sent to the Lichess tablebase; a proven result leads the display.
+Native Stockfish searches the position you are viewing and shares checkpoints with broadcast analysis. Click a candidate to play its first move. Closing the analysis tab pauses the search. `Ctrl+C` ends the session. Anyone with the private link can use that session while it is running. Eligible endgame FENs are also sent to the Lichess tablebase; a proven result leads the display.
 
 The board works without an engine session. The standalone `--serve` viewer serves the board locally, while native pairing uses a deployed Worker. Running scratch analysis alongside a broadcast starts a separate Stockfish process; use `--threads` and `--hash` to divide your machine's resources if needed.
 
@@ -127,8 +127,8 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ### How production runs
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
-- **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest championship board and analysis and streams updates to viewers. Other Lichess games load directly in each visitor's browser. Private analysis sessions relay positions and results in memory, separately from the broadcast.
-- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship from Lichess and shows [remote analysis](#remote-analysis). While a round is live, the viewer checks its PGN about every 30 seconds when visible and caches tournament metadata for 60 seconds. Evaluations your engine saved for earlier moves are kept, and the viewer switches back when the publisher returns. If the homepage misses the final update when a round ends, open the finished round directly from the event picker.
+- **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest championship board and analysis and pushes updates over WebSockets. Other Lichess games load directly in each visitor's browser. Private analysis sessions use separate WebSockets to relay positions and results without storing the games in Cloudflare. Idle sockets let both Durable Objects hibernate.
+- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship from Lichess and shows [remote analysis](#remote-analysis). While a round is live, the viewer checks its PGN about every 30 seconds when visible and caches tournament metadata for 60 seconds. It also checks for the final PGN if the round ends between polls. Evaluations your engine saved for earlier moves are kept, and the viewer switches back when the publisher returns.
 
 ## Feed and engine choices
 
@@ -149,16 +149,16 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Performance baseline
 
-December 2026 readings from three cold Lighthouse 13.7 runs per deployed page, using Chrome 155 and simulated mobile throttling. The watch page was following Lichess with the publisher offline, and the analysis page was unpaired. These are lab measurements, not field data.
+December 2026 readings from three cold Lighthouse 13.7 runs per deployed page, before the WebSocket and font updates. The runs used Chrome 155 and simulated mobile throttling. The watch page was following Lichess with the publisher offline, and the analysis page was unpaired. These are lab measurements, not field data.
 
 | Page | Performance score | Largest contentful paint | Total blocking time | Layout shift | Transfer |
 |---|---:|---:|---:|---:|---:|
 | Watch `/` | 75 | 1.98 s | 1,067 ms | 0.049 | 220 KB |
 | Analysis `/analysis/` | 90 | 2.12 s | 345 ms | 0 | 184 KB |
 
-The table shows medians. The shared font accounted for about 83 KB of each load. In a separate diagnostic run with Cloudflare's injected scripts blocked in the test browser, median blocking time was 476 ms on Watch and 52 ms on Analysis.
+The table shows medians. The shared font then accounted for about 83 KB of each load. The site now preloads a roughly 54 KB basic Latin font and loads the extended Latin glyphs when needed. In a separate diagnostic run with Cloudflare's injected scripts blocked in the test browser, median blocking time was 476 ms on Watch and 52 ms on Analysis.
 
-With native Stockfish paired and a 250 ms search limit, a seven-move test on the deployed analysis page took a median 2.71 s from playing a move to seeing its first candidate. The visible page checks for results about every two seconds during a search and every five seconds after it finishes. The native relay holds a request open while waiting for moves, even with the analysis tab closed. This uses [Durable Object duration](https://developers.cloudflare.com/durable-objects/platform/pricing/) separately from the public feed. `Ctrl+C` ends the session when you finish.
+With native Stockfish paired and a 250 ms search limit, a seven-move test of the deployed analysis board took a median 0.55 s from playing a move to seeing its first candidate, compared with 2.71 s on the old polling relay. The relay pushes candidate updates to the browser, and an idle board makes no result polls.
 
 ## Development
 

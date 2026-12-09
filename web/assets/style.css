@@ -4,7 +4,20 @@
   font-weight: 400 700;
   font-stretch: 75% 100%;
   font-display: swap;
-  src: url("fonts/instrument-sans.woff2") format("woff2");
+  src: url("fonts/instrument-sans-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+2000-206F, U+20AC, U+2122, U+2190-21FF, U+2212;
+}
+
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-display: swap;
+  src: url("fonts/instrument-sans-extended.woff2") format("woff2");
+  unicode-range: U+100-107, U+10A-113, U+116-11B, U+11E-123, U+126-127, U+12A-12B,
+    U+12E-133, U+136-137, U+139-13E, U+141-148, U+14A-14D, U+150-15B, U+15E-161,
+    U+164-165, U+16A-17E, U+218-21B;
 }
 
 :root {

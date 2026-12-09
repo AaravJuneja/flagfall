@@ -1,87 +1,76 @@
 import { DurableObject } from "cloudflare:workers";
 
-const WAIT_MS = 20_000;
-const ENGINE_TIMEOUT = 50_000;
 const REVISION = /^[0-9a-f-]{36}$/;
 const FEN = /^[1-8pnbrqkPNBRQK/]{15,71} [wb] (?:-|[KQkq]{1,4}) (?:-|[a-h][36]) \d{1,3} \d{1,4}$/;
 const UCI = /^[a-h][1-8][a-h][1-8][qrbn]?$/;
 
-const empty = (status) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
-const json = (value) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+const send = (socket, value) => socket.send(JSON.stringify(value));
 
-// A session only lives in memory. The browser can resend its position if the relay restarts.
 export class AnalysisSession extends DurableObject {
-  position = null;
-  result = null;
-  engineUntil = 0;
-  waiters = new Set();
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
 
-  async fetch(request) {
-    const url = new URL(request.url);
-    const engine = url.pathname === "/analysis/engine";
-    const connected = () => Date.now() < this.engineUntil;
+  sockets(tag) {
+    return this.ctx.getWebSockets(tag).filter((socket) => socket.readyState === WebSocket.OPEN);
+  }
 
-    if (request.method === "GET") {
-      if (!engine) return json({ connected: connected(), position: this.position?.id, result: this.result });
-      this.engineUntil = Date.now() + ENGINE_TIMEOUT;
-      const after = url.searchParams.get("after");
-      if (!this.position || this.position.id === after) {
-        await new Promise((resolve) => {
-          const wake = () => {
-            clearTimeout(timer);
-            this.waiters.delete(wake);
-            resolve();
-          };
-          const timer = setTimeout(wake, WAIT_MS);
-          this.waiters.add(wake);
-        });
-      }
-      return this.position && this.position.id !== after ? json(this.position) : empty(204);
+  fetch(request) {
+    const engine = new URL(request.url).pathname === "/analysis/engine";
+    const [client, server] = Object.values(new WebSocketPair());
+    if (engine) {
+      for (const socket of this.sockets("engine")) socket.close(1000, "Engine reconnected");
     }
+    this.ctx.acceptWebSocket(server, [engine ? "engine" : "board"]);
+    const boards = engine ? this.sockets("board") : [server];
+    for (const board of boards) send(board, { connected: this.sockets("engine").length > 0 });
+    return new Response(null, { status: 101, webSocket: client,
+      headers: engine ? undefined : { "Sec-WebSocket-Protocol": "flagfall" } });
+  }
 
-    if (engine && request.method === "DELETE") {
-      this.engineUntil = 0;
-      this.position = this.result = null;
-      for (const wake of this.waiters) wake();
-      return empty(204);
-    }
-    if (request.method !== "PUT") return empty(405);
-    if (!engine && !connected()) return empty(409);
-
+  webSocketMessage(socket, message) {
+    const engine = this.ctx.getTags(socket).includes("engine");
+    if (typeof message !== "string" || message.length > (engine ? 32_768 : 8_192)) return;
     let data;
     try {
-      const limit = engine ? 32_768 : 8_192;
-      if (!request.body || Number(request.headers.get("Content-Length")) > limit) return empty(413);
-      const reader = request.body.getReader();
-      const buffer = new Uint8Array(limit);
-      let length = 0;
-      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-        if (length + chunk.value.length > limit) {
-          await reader.cancel();
-          return empty(413);
-        }
-        buffer.set(chunk.value, length);
-        length += chunk.value.length;
-      }
-      data = JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)));
+      data = JSON.parse(message);
     } catch {
-      return empty(400);
+      return;
     }
-    if (typeof data?.id !== "string" || !REVISION.test(data.id)) return empty(400);
+    if (typeof data?.id !== "string" || !REVISION.test(data.id)) return;
+    const boards = this.sockets("board");
+    // The attachment survives hibernation, so a late result can only reach the board that asked for it.
     if (engine) {
-      if (!connected() || this.position?.id !== data.id) return empty(409);
-      this.result = data;
-    } else {
-      const { id, fen, moves } = data;
-      if (typeof fen !== "string" || !FEN.test(fen) || !Array.isArray(moves) || moves.length > 1000 ||
-          moves.some((move) => typeof move !== "string" || !UCI.test(move))) return empty(400);
-      if (!connected()) return empty(409);
-      if (this.position?.id !== id) {
-        this.position = { id, fen, moves };
-        this.result = null;
-        for (const wake of this.waiters) wake();
-      }
+      if (this.sockets("engine")[0] !== socket || !Array.isArray(data.lines)) return;
+      const board = boards.find((board) => board.deserializeAttachment() === data.id);
+      if (board) board.send(message);
+      return;
     }
-    return empty(204);
+    const { id, fen, moves } = data;
+    if (typeof fen !== "string" || !FEN.test(fen) || !Array.isArray(moves) || moves.length > 1000 ||
+        moves.some((move) => typeof move !== "string" || !UCI.test(move))) return;
+    const native = this.sockets("engine")[0];
+    if (!native) return;
+    for (const board of boards) {
+      if (board === socket) continue;
+      // Notify other boards even if they haven't replied to the initial connection message yet.
+      board.serializeAttachment(null);
+      send(board, { displaced: true });
+    }
+    socket.serializeAttachment(id);
+    send(socket, { active: id });
+    send(native, { id, fen, moves });
+  }
+
+  webSocketClose(socket) {
+    if (this.ctx.getTags(socket).includes("engine")) {
+      if (!this.sockets("engine").some((engine) => engine !== socket)) {
+        for (const board of this.sockets("board")) send(board, { connected: false });
+      }
+    } else if (socket.deserializeAttachment()) {
+      const engine = this.sockets("engine")[0];
+      if (engine) send(engine, { id: null });
+    }
   }
 }

@@ -11,7 +11,7 @@ from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 import chess.engine
@@ -445,84 +445,85 @@ def analysis_board(fen, moves):
 async def analysis_session(engine, args, cache):
     origin = args.publish_url.removesuffix("/publish")
     session = secrets.token_urlsafe(24)
-    url = f"{origin}/analysis/engine"
+    address = urlsplit(f"{origin}/analysis/engine")
+    url = urlunsplit(address._replace(scheme="wss" if address.scheme == "https" else "ws"))
     print(f"Open this private link to analyse positions:\n{origin}/analysis/#session={session}", flush=True)
     headers = {"Authorization": f"Bearer {os.environ['FLAGFALL_PUBLISH_TOKEN']}", "X-Flagfall-Session": session}
-    changed = asyncio.Event()
-    result = None
-    active_id = None
-    search = None
 
-    async def relay(method, **kwargs):
-        delay = 2
-        while True:
-            try:
-                async with client.request(method, url, allow_redirects=False, **kwargs) as response:
-                    if response.status == 200:
-                        return await response.json()
-                    if response.status in (204, 409):
-                        return None
-                    if response.status < 500 and response.status != 429:
-                        raise ValueError(f"Analysis relay returned HTTP {response.status}")
-                    wait = retry_seconds(response.headers.get("Retry-After")) if response.status == 429 else delay
-            except (aiohttp.ClientError, TimeoutError):
-                wait = delay
-            await asyncio.sleep(wait)
-            delay = min(delay * 2, 30)
+    async def search_position(command, socket):
+        changed = asyncio.Event()
+        result = None
 
-    async def send_results():
-        while True:
-            await changed.wait()
-            changed.clear()
-            if result is not None:
-                await relay("PUT", json=result)
-                # Send the latest complete iteration, rather than every depth Stockfish reports.
-                await asyncio.sleep(1.5)
-
-    async def search_position(command):
         def report(lines, state, message=None):
             nonlocal result
             result = {"id": command["id"], "lines": lines[:3], "state": state, "message": message}
             changed.set()
 
-        try:
-            board = analysis_board(command["fen"], command["moves"])
-        except ValueError:
-            report([], "invalid", "Stockfish could not analyse this starting position or move sequence.")
-            return
-        if outcome := board.outcome():
-            if outcome.winner is None:
-                message = f"Draw by {outcome.termination.name.lower().replace('_', ' ')}."
-            else:
-                message = f"Checkmate. {chess.COLOR_NAMES[outcome.winner].title()} wins."
-            report([], "terminal", message)
-            return
-        await analyse(engine, board, session, args, report, cache)
-
-    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=30)) as client:
-        try:
-            async with asyncio.TaskGroup() as tasks:
-                sender = tasks.create_task(send_results())
+        async def send_results():
+            while True:
+                await changed.wait()
+                changed.clear()
+                outgoing = result
                 try:
-                    while True:
-                        command = await relay("GET", params={"after": active_id} if active_id else None)
-                        if command is None:
-                            continue
+                    await socket.send_json(outgoing)
+                except ConnectionError:
+                    await socket.close()
+                    return
+                if outgoing["state"] not in ("searching", "restoring"):
+                    return
+                # Report the first depth immediately, then coalesce further iterations for this position.
+                await asyncio.sleep(1.5)
+
+        sender = asyncio.create_task(send_results())
+        try:
+            try:
+                board = analysis_board(command["fen"], command["moves"])
+            except ValueError:
+                report([], "invalid", "Stockfish could not analyse this starting position or move sequence.")
+            else:
+                outcome = board.outcome()
+                if outcome is None:
+                    await analyse(engine, board, session, args, report, cache)
+                else:
+                    message = (f"Draw by {outcome.termination.name.lower().replace('_', ' ')}." if outcome.winner is None
+                               else f"Checkmate. {chess.COLOR_NAMES[outcome.winner].title()} wins.")
+                    report([], "terminal", message)
+            await sender
+        finally:
+            sender.cancel()
+            with suppress(asyncio.CancelledError):
+                await sender
+
+    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as client:
+        delay = 2
+        while True:
+            wait = delay
+            try:
+                async with client.ws_connect(url, heartbeat=25) as socket, asyncio.TaskGroup() as tasks:
+                    delay = wait = 2
+                    search = None
+                    try:
+                        async for message in socket:
+                            if message.type != aiohttp.WSMsgType.TEXT:
+                                continue
+                            command = message.json()
+                            if search is not None:
+                                search.cancel()
+                                with suppress(asyncio.CancelledError):
+                                    await search
+                            search = tasks.create_task(search_position(command, socket)) if command["id"] else None
+                    finally:
                         if search is not None:
                             search.cancel()
-                            with suppress(asyncio.CancelledError):
-                                await search
-                        active_id = command["id"]
-                        result = None
-                        search = tasks.create_task(search_position(command))
-                finally:
-                    sender.cancel()
-                    if search is not None:
-                        search.cancel()
-        finally:
-            with suppress(aiohttp.ClientError, TimeoutError):
-                async with client.delete(url, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=2)):
-                    pass
+            except aiohttp.WSServerHandshakeError as error:
+                if error.status == 429:
+                    wait = retry_seconds(error.headers.get("Retry-After"))
+                elif 400 <= error.status < 500:
+                    raise ValueError(f"Analysis relay returned HTTP {error.status}") from error
+            except (aiohttp.ClientError, TimeoutError):
+                pass
+            await asyncio.sleep(wait)
+            delay = min(delay * 2, 30)
 
 
 async def resolve_round(client, event_id, selection):

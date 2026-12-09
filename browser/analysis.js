@@ -3,6 +3,7 @@ import { INITIAL_FEN, makeFen, parseFen } from "chessops/fen";
 import { makeSan } from "chessops/san";
 import { kingCastlesTo, makeSquare, makeUci, parseSquare, parseUci } from "chessops/util";
 import { createBoard, displayEval, el, whiteShare } from "/assets/board.js";
+import { connectRelay } from "/assets/relay.js";
 
 const $ = (id) => document.getElementById(id);
 const board = $("board");
@@ -19,24 +20,22 @@ if (pairing !== null) {
 const session = sessionStorage.getItem(sessionKey);
 const paired = sessionPattern.test(session ?? "");
 
-let entries = [{ position: Chess.default() }];
+let nodes = [{ id: 0, position: Chess.default(), children: [] }];
+let entries = [nodes[0]];
 let startingFen = INITIAL_FEN;
 let ply = 0;
 let selected = null;
 let focusSquare = "e2";
 let command;
-let submitted = false;
 let connected = false;
-let running = false;
-let timer;
-let retryAt = 0;
+let displaced = false;
+let lastSubmitted;
 let connection = "Connecting to Stockfish…";
-let engineResult;
-let exactResult;
 let exactProbe;
 let promotionMove;
 
-const current = () => entries[ply].position;
+const viewed = () => entries[ply];
+const current = () => viewed().position;
 const boardView = createBoard({ interactive: true, canAnnotate: () => true, onFlip: renderPosition });
 const squareNode = (name) => board.querySelector(`[data-square="${name}"]`);
 
@@ -73,28 +72,44 @@ function renderPosition() {
 
 function renderMoves() {
   const list = $("moves");
-  const focusedPly = list.contains(document.activeElement) ? document.activeElement.dataset.ply : null;
+  const focusedNode = list.contains(document.activeElement) ? document.activeElement.dataset.node : null;
   const rows = [];
   for (let index = 1; index < entries.length; index++) {
-    const before = entries[index - 1].position;
+    const parent = entries[index - 1];
+    const before = parent.position;
     const white = before.turn === "white";
     if (white || index === 1) {
       const row = el("li", {}, el("span", { class: "no", text: `${before.fullmoves}.` }));
       if (!white) row.append(el("span", { class: "mv", "aria-hidden": "true", text: "…" }));
-      rows.push(row);
+      rows.push({ row, variations: [] });
     }
-    rows.at(-1).append(el("button", {
-      class: "mv", type: "button", "data-ply": index, "aria-current": index === ply ? "true" : null,
-      "aria-label": `${before.fullmoves}${white ? "." : "..."} ${entries[index].san}`, text: entries[index].san,
+    const { row, variations } = rows.at(-1);
+    const entry = entries[index];
+    const notation = `${before.fullmoves}${white ? "." : "..."}`;
+    row.append(el("button", {
+      class: "mv", type: "button", "data-ply": index, "data-node": entry.id, "aria-current": index === ply ? "true" : null,
+      "aria-label": `${notation} ${entry.san}`, text: entry.san,
     }));
+    for (const other of parent.children) {
+      if (other === entry) continue;
+      const label = `${notation} ${other.san}`;
+      variations.push(el("button", {
+        class: "mv", type: "button", "data-ply": index, "data-node": other.id,
+        "aria-label": `Switch to ${label}`, text: label,
+      }));
+    }
   }
-  list.replaceChildren(...rows);
-  if (focusedPly) list.querySelector(`[data-ply="${focusedPly}"]`)?.focus({ preventScroll: true });
+  list.replaceChildren(...rows.map(({ row, variations }) => {
+    if (variations.length) row.append(el("div", { class: "variation-row", role: "group", "aria-label": "Variations" }, ...variations));
+    return row;
+  }));
+  if (focusedNode) list.querySelector(`[data-node="${focusedNode}"]`)?.focus({ preventScroll: true });
   const active = list.querySelector('[aria-current="true"]');
   if (active && (active.offsetTop < list.scrollTop || active.offsetTop + active.offsetHeight > list.scrollTop + list.clientHeight)) {
     list.scrollTop = active.offsetTop - list.clientHeight + active.offsetHeight;
   }
   $("moves-empty").hidden = entries.length > 1;
+  $("moves-hint").hidden = entries.length === 1;
   $("ply-count").textContent = entries.length > 1 ? `${ply} of ${entries.length - 1} plies` : "";
   $("first").disabled = $("prev").disabled = ply === 0;
   $("last").disabled = $("next").disabled = ply === entries.length - 1;
@@ -102,6 +117,7 @@ function renderMoves() {
 }
 
 function renderEngine() {
+  const { engineResult, exactResult } = viewed();
   const native = engineResult?.lines ?? [];
   const exact = exactResult?.lines ?? [];
   const lines = exact.length ? exact.map((line, index) => index === 0 && native[0]?.uci === line.uci ?
@@ -110,11 +126,13 @@ function renderEngine() {
   $("evalbar-white").style.transform = `scaleY(${whiteShare(top?.eval).toFixed(3)})`;
   $("evalbar-white").parentElement.dataset.unknown = String(!top);
   const state = engineResult?.state;
-  $("engine-meta").textContent = exact.length ? "Exact, Lichess tablebase" : top ?
+  $("engine-meta").textContent = exact.length ? "Exact, Lichess tablebase" : top && engineResult.id !== command?.id ?
+    `Saved depth ${top.depth}` : top ?
     `Depth ${top.depth}${connected && state === "searching" ? ", searching" : state === "complete" ? ", complete" : ""}` : "";
   const status = $("connection");
   status.hidden = !paired;
-  if (status.textContent !== connection) status.textContent = connection;
+  const connectionText = displaced && connected ? "Another tab is using this session. Play or step to a move here to switch back." : connection;
+  if (status.textContent !== connectionText) status.textContent = connectionText;
   const message = $("engine-message");
   message.textContent = lines.length ? "" : engineResult?.message ?? (connected ? "Searching this position…" : "");
   message.hidden = !message.textContent;
@@ -140,93 +158,52 @@ function renderEngine() {
   });
 }
 
-async function checkTablebase(fen, signal) {
-  if (current().isEnd() || current().board.occupied.size() > 8 || !current().castles.castlingRights.isEmpty()) return;
+async function checkTablebase(entry, signal) {
+  const { position } = entry;
+  if (entry.exactResult || position.isEnd() || position.board.occupied.size() > 8 || !position.castles.castlingRights.isEmpty()) return;
   const { analysisDelay, cachedAnalysis, evaluate } = await import("/assets/broadcast-data.js");
-  const game = { fen, variant: "standard", published_analysis: true };
+  const game = { fen: makeFen(position.toSetup()), variant: "standard", published_analysis: true };
   const cached = cachedAnalysis(game);
   if (!cached) await new Promise((resolve) => setTimeout(resolve, Math.max(600, analysisDelay())));
   if (signal.aborted || document.hidden) return;
   const result = cached ?? await evaluate(game, signal);
   if (signal.aborted) return;
-  exactResult = result;
+  entry.exactResult = result;
   renderEngine();
 }
 
-function wakeSync(delay = 0) {
-  if (!paired || running || document.hidden) return;
-  clearTimeout(timer);
-  timer = setTimeout(sync, Math.max(delay, retryAt - Date.now()));
-}
-
-async function sync() {
-  if (document.hidden) return;
-  running = true;
-  const requested = command;
-  const headers = { "X-Flagfall-Session": session };
-  let delay = 2_000;
-  try {
-    const response = await fetch("/analysis/position", { headers, signal: AbortSignal.timeout(8_000) });
-    if (response.status === 429) {
-      const retryAfter = response.headers.get("Retry-After");
-      retryAt = Date.now() + Math.max(60_000, Number(retryAfter) * 1000 || Date.parse(retryAfter) - Date.now() || 0);
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    if (requested !== command) return;
-    connected = data.connected;
-    connection = connected ? "Native engine connected" : "Engine offline. Run chess --analysis and open its new link if you stopped it.";
-    if (!connected) delay = 5_000;
-    else if (data.position === command.id) {
-      submitted = true;
-      if (data.result?.id === command.id) engineResult = data.result;
-    } else if (!submitted || !data.position) {
-      // If an idle relay forgot the board, give it a fresh revision so the engine restarts the search.
-      if (submitted) command.id = crypto.randomUUID();
-      const update = await fetch("/analysis/position", {
-        method: "PUT", headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify(command), signal: AbortSignal.timeout(8_000),
-      });
-      if (requested !== command) return;
-      if (update.status === 409) {
-        connected = false;
-        connection = "Waiting for the native engine…";
-      } else if (!update.ok) throw new Error(`HTTP ${update.status}`);
-      else submitted = true;
-    } else {
-      connected = false;
-      connection = "Another tab is using this session. Play a move here to switch back.";
-      delay = 5_000;
-    }
-    if (engineResult?.state === "complete" || engineResult?.state === "terminal") delay = 5_000;
-    renderEngine();
-  } catch {
-    if (requested !== command) return;
-    connected = false;
-    connection = "Could not reach the engine relay. Retrying…";
-    delay = 5_000;
-    renderEngine();
-  } finally {
-    running = false;
-    wakeSync(requested === command ? delay : 0);
-  }
+function submitPosition() {
+  if (!connected || displaced) return;
+  if (lastSubmitted === command.id) command.id = crypto.randomUUID();
+  lastSubmitted = command.id;
+  sendPosition(command);
 }
 
 function showPly(next) {
   ply = next;
   selected = null;
   boardView.clearAnnotations();
-  engineResult = exactResult = null;
-  submitted = false;
-  sessionStorage.setItem(draftKey, JSON.stringify({ fen: startingFen, moves: entries.slice(1).map(({ uci }) => uci), ply }));
+  displaced = false;
+  const draft = {
+    fen: startingFen,
+    branches: nodes.slice(1).map(({ parent, uci }) => [parent, uci]),
+    choices: nodes.filter((node) => node.preferred && node.preferred !== node.children[0]).map((node) => node.preferred.id),
+    ply,
+  };
+  try {
+    sessionStorage.setItem(draftKey, JSON.stringify(draft));
+    $("draft-warning").hidden = true;
+  } catch {
+    $("draft-warning").hidden = false;
+  }
   if (paired) command = { id: crypto.randomUUID(), fen: startingFen, moves: entries.slice(1, ply + 1).map(({ uci }) => uci) };
   renderPosition();
   renderMoves();
   renderEngine();
-  wakeSync();
+  submitPosition();
   exactProbe?.abort();
   exactProbe = new AbortController();
-  checkTablebase(makeFen(current().toSetup()), exactProbe.signal).catch(() => {});
+  checkTablebase(viewed(), exactProbe.signal).catch(() => {});
 }
 
 function moveEntry(position, move) {
@@ -238,15 +215,29 @@ function moveEntry(position, move) {
   return { position: after, san: makeSan(position, move), uci };
 }
 
+function addNode(tree, parent, entry) {
+  const node = { ...entry, id: tree.length, parent: parent.id, children: [] };
+  tree.push(node);
+  parent.children.push(node);
+  return node;
+}
+
+function followMove(index, node) {
+  if (entries[index] !== node) {
+    entries[index - 1].preferred = node;
+    entries = entries.slice(0, index);
+    for (let next = node; next; next = next.preferred ?? next.children[0]) entries.push(next);
+  }
+  showPly(index);
+}
+
 function play(move) {
+  if (ply >= 1000) return;
   const entry = moveEntry(current(), move);
   if (!entry) return;
-  if (entries[ply + 1]?.uci !== entry.uci) {
-    if (ply >= 1000) return;
-    entries.length = ply + 1;
-    entries.push(entry);
-  }
-  showPly(ply + 1);
+  const parent = viewed();
+  const existing = parent.children.find((child) => child.uci === entry.uci);
+  followMove(ply + 1, existing ?? addNode(nodes, parent, entry));
 }
 
 function chooseSquare(name) {
@@ -320,8 +311,10 @@ promotion.addEventListener("close", () => {
 });
 
 $("moves").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-ply]");
-  if (button && Number(button.dataset.ply) !== ply) showPly(Number(button.dataset.ply));
+  const button = event.target.closest("button[data-node]");
+  if (!button) return;
+  const node = nodes[Number(button.dataset.node)];
+  if (node !== viewed()) followMove(Number(button.dataset.ply), node);
 });
 $("lines").addEventListener("click", (event) => {
   const move = event.target.closest("button[data-uci]")?.dataset.uci;
@@ -333,8 +326,18 @@ $("first").addEventListener("click", () => showPly(0));
 $("prev").addEventListener("click", () => showPly(ply - 1));
 $("next").addEventListener("click", () => showPly(ply + 1));
 $("last").addEventListener("click", () => showPly(entries.length - 1));
+document.addEventListener("keydown", (event) => {
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented ||
+      event.altKey || event.ctrlKey || event.metaKey || promotion.open ||
+      event.target.closest("input, textarea, select, [contenteditable]")) return;
+  event.preventDefault();
+  const next = ply + (event.key === "ArrowLeft" ? -1 : 1);
+  if (next >= 0 && next < entries.length) showPly(next);
+});
 $("reset").addEventListener("click", () => {
-  entries = [{ position: Chess.default() }];
+  if (nodes.length > 1 && !window.confirm("Reset the board and clear all saved moves and variations?")) return;
+  nodes = [{ id: 0, position: Chess.default(), children: [] }];
+  entries = [nodes[0]];
   startingFen = INITIAL_FEN;
   $("fen-input").value = "";
   $("fen-error").textContent = "";
@@ -353,8 +356,10 @@ $("fen-form").addEventListener("submit", (event) => {
     $("fen-error").textContent = "Enter a valid six-field FEN for standard chess.";
     return;
   }
+  if (nodes.length > 1 && !window.confirm("Load this position and clear all saved moves and variations?")) return;
   startingFen = canonical;
-  entries = [{ position }];
+  nodes = [{ id: 0, position, children: [] }];
+  entries = [nodes[0]];
   $("fen-error").textContent = "";
   $("fen-form").closest("details").open = false;
   $("fen-form").closest("details").querySelector("summary").focus();
@@ -362,14 +367,10 @@ $("fen-form").addEventListener("submit", (event) => {
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    clearTimeout(timer);
     exactProbe?.abort();
   } else {
-    wakeSync();
-    if (!exactResult) {
-      exactProbe = new AbortController();
-      checkTablebase(makeFen(current().toSetup()), exactProbe.signal).catch(() => {});
-    }
+    exactProbe = new AbortController();
+    checkTablebase(viewed(), exactProbe.signal).catch(() => {});
   }
 });
 
@@ -383,17 +384,50 @@ try {
   const draft = JSON.parse(sessionStorage.getItem(draftKey));
   if (draft) {
     const position = parseFen(draft.fen).chain((setup) => Chess.fromSetup(setup)).unwrap();
-    const restored = [{ position }];
-    for (const uci of draft.moves) {
-      const entry = moveEntry(restored.at(-1).position, parseUci(uci));
+    const tree = [{ id: 0, position, children: [] }];
+    const branches = draft.branches ?? draft.moves.map((uci, index) => [index, uci]);
+    for (const [parentId, uci] of branches) {
+      const parent = tree[parentId];
+      const entry = parent && moveEntry(parent.position, parseUci(uci));
       if (!entry) throw new Error("Invalid saved move");
-      restored.push(entry);
+      addNode(tree, parent, entry);
     }
-    entries = restored;
+    const line = [];
+    for (const id of draft.choices ?? []) {
+      const choice = tree[id];
+      tree[choice.parent].preferred = choice;
+    }
+    for (let node = tree[0]; node; node = node.preferred ?? node.children[0]) line.push(node);
+    nodes = tree;
+    entries = line;
     startingFen = draft.fen;
-    ply = Math.max(0, Math.min(Number(draft.ply) || 0, entries.length - 1));
+    ply = Math.max(0, Math.min(Math.trunc(Number(draft.ply)) || 0, entries.length - 1));
   }
 } catch {
   sessionStorage.removeItem(draftKey);
 }
+
+const sendPosition = paired && connectRelay("/analysis/position", {
+  protocols: ["flagfall", session],
+  onMessage(data) {
+    if (typeof data.connected === "boolean") {
+      connected = data.connected;
+      connection = connected ? "Native engine connected" : "Engine offline. Run chess --analysis and open its new link if you stopped it.";
+      submitPosition();
+    } else if (data.displaced) {
+      displaced = true;
+    } else if (data.active === command.id) {
+      displaced = false;
+    } else if (data.id === command.id && Array.isArray(data.lines)) {
+      const entry = viewed();
+      if ((data.lines[0]?.depth ?? -1) >= (entry.engineResult?.lines[0]?.depth ?? -1)) entry.engineResult = data;
+    } else return;
+    renderEngine();
+  },
+  onClose() {
+    connected = false;
+    connection = "Could not reach the engine relay. Retrying…";
+    renderEngine();
+  },
+});
 showPly(ply);

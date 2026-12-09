@@ -1,5 +1,4 @@
 import asyncio
-import json
 import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -29,36 +28,29 @@ class Viewer:
         self.changed = asyncio.Event()
 
     async def events(self, request):
-        response = web.StreamResponse(headers={
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-        })
+        response = web.WebSocketResponse(heartbeat=25)
         await response.prepare(request)
-        sent_status = None
-        sent_games = {}
-        try:
+
+        async def send_updates():
+            sent_games = {}
             while True:
                 changed = self.changed
-                status = self.status
-                games = list(self.games.items())
-                if status is not sent_status:
-                    await send_event(response, "status", status)
-                    sent_status = status
-                for game_id, game in games:
-                    if game is not sent_games.get(game_id):
-                        await send_event(response, "game", game)
-                        sent_games[game_id] = game
-                try:
-                    await asyncio.wait_for(changed.wait(), timeout=15)
-                except TimeoutError:
-                    await response.write(b": keepalive\n\n")
-        except ConnectionResetError:
-            pass
+                games = self.games.copy()
+                await response.send_json({"status": self.status, "ids": list(games),
+                                          "games": [game for key, game in games.items() if game is not sent_games.get(key)]})
+                sent_games = games
+                await changed.wait()
+
+        sender = asyncio.create_task(send_updates())
+        try:
+            async for message in response:
+                if message.type == aiohttp.WSMsgType.TEXT and message.data == "ping":
+                    await response.send_str("pong")
+        finally:
+            sender.cancel()
+            with suppress(asyncio.CancelledError, ConnectionError):
+                await sender
         return response
-
-
-async def send_event(response, event, payload):
-    await response.write(f"event: {event}\ndata: {json.dumps(payload)}\n\n".encode())
 
 
 async def publish_updates(viewer, url, token):

@@ -506,7 +506,7 @@ export function analysisDelay() {
 }
 
 // The championship and other games covered by Sesse use both cloud searches and automatic fallback.
-export async function evaluate(game, signal, { fallback = false, championship = false } = {}) {
+export async function evaluate(game, signal, { fallback = false, championship = false, onExact } = {}) {
   const cached = cachedAnalysis(game);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;
   signal.throwIfAborted();
@@ -522,7 +522,10 @@ export async function evaluate(game, signal, { fallback = false, championship = 
   }
   const coverage = fallback ? null : sesseAnalysis(pos, game, signal);
   const sources = fallback ? [onlineAnalysis(pos, game, signal)] : [
-    tablebaseAnalysis(pos, game, signal),
+    tablebaseAnalysis(pos, game, signal).then((exact) => {
+      if (exact && !signal.aborted) onExact?.({ state: "cloud_complete", ...combine([exact]) });
+      return exact;
+    }),
     cloudAnalysis(pos, game, 3, signal),
     ...(championship ? [cloudAnalysis(pos, game, 1, signal)] : []),
   ];

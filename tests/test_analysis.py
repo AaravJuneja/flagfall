@@ -23,18 +23,17 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
         revision = "c4c994a1-569c-463e-bd1a-c11f816fc69d"
 
         async def relay(request):
-            if request.method == "GET" and "after" not in request.query:
-                return web.json_response({"id": revision, "fen": chess.STARTING_FEN, "moves": ["e2e4"]})
-            if request.method == "PUT":
-                posted.set_result(await request.json())
-            elif request.method == "DELETE":
-                closed.set()
-            else:
-                await closed.wait()
-            return web.Response(status=204)
+            self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            socket = web.WebSocketResponse()
+            await socket.prepare(request)
+            await socket.send_json({"id": revision, "fen": chess.STARTING_FEN, "moves": ["e2e4"]})
+            async for message in socket:
+                posted.set_result(message.json())
+            closed.set()
+            return socket
 
         app = web.Application()
-        app.router.add_route("*", "/analysis/engine", relay)
+        app.router.add_get("/analysis/engine", relay)
         move = chess.Move.from_uci("c7c5")
         search = chess.engine.AnalysisResult()
         search.post({"depth": 12, "pv": [move], "score": chess.engine.PovScore(chess.engine.Cp(-20), chess.BLACK)})
@@ -56,6 +55,7 @@ class AnalysisTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["state"], "complete")
         self.assertEqual(result["lines"][0]["pv"], "1...c5")
         self.assertTrue(closed.is_set())
+        self.assertEqual(engine.analysis.await_args.args[0].peek().uci(), "e2e4")
 
     def test_best_line_keeps_the_full_variation(self):
         board = chess.Board()

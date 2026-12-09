@@ -73,6 +73,21 @@
 .analysis-sidebar .line-move:hover { color: var(--brass); }
 .analysis-sidebar .line-eval { overflow-wrap: anywhere; }
 .analysis-sidebar .moves { grid-template-columns: 2.5em repeat(2, minmax(0, 6.5em)); }
+#moves-hint { margin-bottom: 6px; font-size: 13px; }
+
+.variation-row {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin: 2px 0 4px;
+  border-inline-start: 2px solid var(--brass);
+  padding-inline-start: 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.moves .variation-row .mv { min-height: 32px; }
 
 .analysis-pairing {
   padding: 12px 14px;

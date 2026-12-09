@@ -189,10 +189,11 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
         rounds.findLast((entry) => entry.finished) ?? rounds[0];
       const next = rounds.find((entry) => !entry.finished && !entry.ongoing && entry !== round);
       if (!round || source !== current) return;
-      if (round.ongoing || round.id !== current.round?.id) {
+      if (round.ongoing || round.id !== current.round?.id || (round.finished && !current.final)) {
         const games = await getRoundGames(round.id, undefined, { urlIds: true });
         if (source !== current) return;
         current.round = round;
+        current.final = round.finished && games.size > 0 && [...games.values()].every((game) => game.result !== "*");
         const shown = mirrorGames(games);
         if (shown) choose(shown, false, false, true);
       } else {
@@ -201,6 +202,8 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
       }
       if (round.ongoing) {
         setStatus("connected", "Local engine offline. Following Lichess with remote analysis.");
+      } else if (round.finished && !current.final) {
+        setStatus("offline", "Local engine offline. Waiting for the final game update from Lichess.");
       } else if (next?.startsAt > Date.now()) {
         setStatus("upcoming", `Local engine offline. ${next.name} starts ${dateTime(next.startsAt)}.`);
         delay = next.startsAt - Date.now();
@@ -279,7 +282,12 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, select
       analysis = controller;
       if (fallback) updateAnalysis(game, { state: "cloud_waiting", lines: [], provider: "Stockfish Online" });
       try {
-        const result = await evaluate(game, controller.signal, { fallback, championship });
+        const result = await evaluate(game, controller.signal, {
+          fallback, championship,
+          onExact(exact) {
+            if (!game.exact_analysis && !controller.signal.aborted) updateAnalysis(game, exact);
+          },
+        });
         if (!controller.signal.aborted) updateAnalysis(game, result);
       } catch (error) {
         if (controller.signal.aborted) return;

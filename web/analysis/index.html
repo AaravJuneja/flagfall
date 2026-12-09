@@ -9,7 +9,7 @@
     <meta name="theme-color" content="#eef0ea" media="(prefers-color-scheme: light)">
     <title>Analysis | Flagfall</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
-    <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/style.css">
     <link rel="stylesheet" href="/assets/analysis.css">
     <script type="module" src="/assets/analysis.js"></script>
@@ -74,7 +74,9 @@
               <p class="side-meta" id="ply-count"></p>
             </div>
             <p class="moves-empty" id="moves-empty">Select a piece and a destination to start.</p>
+            <p class="moves-empty" id="moves-hint" hidden>Go back and play a different move to start a variation.</p>
             <ol class="moves" id="moves"></ol>
+            <p class="source-error" id="draft-warning" hidden>This tab couldn't save your moves. Keep it open to retain your variations.</p>
           </section>
 
           <details class="analysis-fen">
