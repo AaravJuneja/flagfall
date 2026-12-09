@@ -1,7 +1,7 @@
-chessops 0.15.1
+chessops 0.15.2
 Copyright Niklas Fiekas and contributors
 GPL-3.0-or-later: https://www.gnu.org/licenses/gpl-3.0.html
-Source: https://github.com/niklasf/chessops/tree/v0.15.1
+Source: https://github.com/niklasf/chessops/tree/v0.15.2
 
 Scalachess Divider (adapted)
 Source: https://github.com/lichess-org/scalachess/blob/master/core/src/main/scala/Divider.scala

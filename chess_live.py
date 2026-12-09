@@ -25,7 +25,8 @@ LICHESS = "https://lichess.org"
 MASTERS_URL = "https://explorer.lichess.org/masters"
 USER_AGENT = "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"
 WORLD_CHAMPIONSHIP = "qfkdt8mn"
-DEFAULT_ENGINE = Path(__file__).resolve().parent / ".engine" / "stockfish"
+ENGINE_NAME = "stockfish.exe" if os.name == "nt" else "stockfish"
+DEFAULT_ENGINE = Path(__file__).resolve().parent / ".engine" / ENGINE_NAME
 PGN_OPTIONS = {"clocks": "true", "comments": "false"}
 PGN_SEPARATOR = b"\n\n\n"
 MIB = 1024 * 1024
@@ -65,7 +66,6 @@ def snapshot(game):
         moves.append(board.san_and_push(node.move))
         last_move_uci = node.move.uci()
     if moves:
-        # Matches board.variation_san() for the final move without a second SAN pass.
         last_move = f"{number}. {moves[-1]}" if white else f"{number}...{moves[-1]}"
 
     headers = game.headers
@@ -575,11 +575,30 @@ def resource_limits():
     return cpus, memory
 
 
+def find_engine(explicit_path):
+    if explicit_path is not None:
+        return explicit_path.expanduser().resolve()
+    if DEFAULT_ENGINE.is_file():
+        return DEFAULT_ENGINE.resolve()
+    # Windows can implicitly search the working directory when starting executables.
+    # Only use absolute PATH entries for automatic discovery on every platform.
+    for entry in os.get_exec_path():
+        directory = Path(entry.strip('"') if os.name == "nt" else entry)
+        candidate = directory / ENGINE_NAME
+        if directory.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate.resolve()
+    raise ValueError("Stockfish not found. Run `uv run --locked python scripts/install-stockfish.py`, "
+                     "add Stockfish to PATH, or pass its executable with --engine.")
+
+
 async def run(args):
+    engine_path = find_engine(args.engine)
     try:
-        transport, engine = await asyncio.wait_for(chess.engine.popen_uci(str(args.engine)), timeout=10)
-    except FileNotFoundError:
-        raise ValueError("Stockfish not found. Run `sh scripts/install-stockfish.sh` or pass --engine.") from None
+        transport, engine = await asyncio.wait_for(chess.engine.popen_uci(str(engine_path), setpgrp=True), timeout=10)
+    except (OSError, chess.engine.EngineError, TimeoutError) as error:
+        detail = str(error) or "UCI handshake timed out"
+        raise ValueError(f"Could not start Stockfish at {engine_path}: {detail}. "
+                         "Check that the executable matches your OS and CPU, or pass another build with --engine.") from error
     try:
         cpus, memory = resource_limits()
         threads = args.threads or max(1, min(cpus, engine.options["Threads"].max))
@@ -597,8 +616,8 @@ async def run(args):
             if args.seconds is None:
                 try:
                     home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-                    binary = args.engine.stat()
-                    profile = [engine.id, str(args.engine), binary.st_size, binary.st_mtime_ns, options.get("SyzygyPath")]
+                    binary = engine_path.stat()
+                    profile = [engine.id, str(engine_path), binary.st_size, binary.st_mtime_ns, options.get("SyzygyPath")]
                     cache = AnalysisCache(home / "flagfall" / "analysis.sqlite3", profile)
                     stack.callback(cache.close)
                 except (OSError, sqlite3.Error) as error:
@@ -683,7 +702,7 @@ def main():
     parser.add_argument("--serve", action="store_true", help="also show the feed in a local browser")
     parser.add_argument("--publish-url", help="publish analysis to an HTTPS Flagfall Worker /publish endpoint")
     parser.add_argument("--port", type=positive_int, default=8765, help="browser viewer port (default: 8765)")
-    parser.add_argument("--engine", type=Path, default=DEFAULT_ENGINE, help="path to native Stockfish")
+    parser.add_argument("--engine", type=Path, help="path to native Stockfish (default: pinned install, then PATH)")
     parser.add_argument("--threads", type=positive_int, help="engine threads (default: available CPUs)")
     parser.add_argument("--hash", type=positive_int, help="hash in MiB (default: one eighth of available total RAM)")
     parser.add_argument("--seconds", type=positive_seconds, help="limit search time per position (default: continuous)")
@@ -691,7 +710,6 @@ def main():
     parser.add_argument("--no-explorer", action="store_true", help="skip Lichess Masters database lookups")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
     args = parser.parse_args()
-    args.engine = args.engine.expanduser().resolve()
     if args.analysis and (not args.publish_url or args.serve or args.once or args.event != WORLD_CHAMPIONSHIP):
         parser.error("--analysis requires --publish-url and cannot be combined with --serve, --once, or another event")
     if not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
