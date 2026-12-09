@@ -252,7 +252,7 @@ bun run build
 uv run --locked python -m unittest discover -s tests
 ```
 
-The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested executables and SHA-256 checksums. The release title and tag use the official Stockfish tag. Platform ZIPs remain available so older `chess update` clients can still upgrade. The workflow skips published tags; use the manual **Test the current pin without publishing** option to test a release build again.
+The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested executables and SHA-256 checksums. The release title and tag use the official Stockfish tag. The workflow skips published tags; use the manual **Test the current pin without publishing** option to test a release build again.
 
 From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`. The release workflow currently bundles Python 3.13. The checkout's minimum Python version is independent of that build setting.
 

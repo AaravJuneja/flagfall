@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from urllib.request import Request, urlopen
@@ -62,13 +61,11 @@ def fetch(url):
 
 
 def stage_update(tag, executable, directory):
+    filename = RELEASE_BINARIES.get(release_platform())
     assets = f"https://github.com/{REPO}/releases/download/{tag}"
     with fetch(f"{assets}/SHA256SUMS") as response:
         entries = (line.split() for line in response.read(65536).decode("ascii").splitlines())
-        checksums = {entry[1]: entry[0] for entry in entries if len(entry) == 2}
-    direct = RELEASE_BINARIES.get(release_platform())
-    filename = direct if direct in checksums else release_filename(tag)
-    digest = checksums.get(filename, "")
+    digest = next((entry[0] for entry in entries if entry[1:] == [filename]), "")
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError(f"No verified executable for this platform in {tag}")
 
@@ -80,12 +77,7 @@ def stage_update(tag, executable, directory):
         with download.open("rb") as file:
             if hashlib.file_digest(file, "sha256").hexdigest() != digest:
                 raise ValueError(f"SHA-256 mismatch for {filename}")
-        if filename == direct:
-            download.replace(staged)
-        else:
-            member = "chess.exe" if os.name == "nt" else "chess"
-            with zipfile.ZipFile(download) as bundle, bundle.open(member) as binary, staged.open("wb") as output:
-                shutil.copyfileobj(binary, output)
+        download.replace(staged)
     staged.chmod(executable.stat().st_mode & 0o777)
     return staged
 
@@ -131,5 +123,5 @@ def update():
 def update_main():
     try:
         update()
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
+    except (OSError, ValueError, KeyError) as error:
         sys.exit(f"Flagfall update failed: {error}")

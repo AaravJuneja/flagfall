@@ -168,7 +168,19 @@ jobs:
         run: |
           python3 scripts/prepare-release-assets.py "$TAG" dist
           cd dist
-          sha256sum chess-* chess.exe LICENSES.zip flagfall-*.zip > SHA256SUMS
+          sha256sum chess-* chess.exe LICENSES.zip > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.verify_only
+        with:
+          name: verified-downloads
+          path: |
+            dist/chess-*
+            dist/chess.exe
+            dist/LICENSES.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - name: Update the pin and publish the tested release
         if: ${{ !inputs.verify_only }}
         shell: bash
@@ -198,9 +210,9 @@ jobs:
 
           On Linux and macOS, rename the download to \`chess\` and run \`chmod +x chess\`. Put it on your PATH and run \`chess install-engine\`. On macOS, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445) if the first launch is blocked.
 
-          Verify downloads with \`SHA256SUMS\`. The platform ZIPs support older versions of \`chess update\`."
+          Verify downloads with \`SHA256SUMS\`."
           fi
           target=$(gh release view "$TAG" --json targetCommitish,isDraft --jq 'select(.isDraft) | .targetCommitish')
           [[ "$target" == "$commit" ]]
-          gh release upload "$TAG" chess-* chess.exe LICENSES.zip flagfall-*.zip SHA256SUMS --clobber
+          gh release upload "$TAG" chess-* chess.exe LICENSES.zip SHA256SUMS --clobber
           gh release edit "$TAG" --draft=false --latest
