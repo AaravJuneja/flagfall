@@ -183,7 +183,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, `chess` (python-chess) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
 
 ## Performance baseline
 
