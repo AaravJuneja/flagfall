@@ -226,26 +226,22 @@ Three cold Lighthouse 13.7 runs per page on [the December 2026 deployment](https
 | Watch `/` | 98 | 1.84 s | 105 ms | 0.049 | 192 KB |
 | Analysis `/analysis/` | 98 | 2.03 s | 67 ms | 0 | 158 KB |
 
-Before the WebSocket and font changes, the medians were 75 and 90 for the performance score and 220 KB and 184 KB for transfer. The basic Latin font now transfers about 54 KB, down from 83 KB. Cloudflare's injected challenge script was still the longest attributed task in each new trace. Timing varies with the test machine and network.
+Before the WebSocket and font changes, the medians were 75 and 90 for the performance score and 220 KB and 184 KB for transfer. The basic Latin font now transfers about 54 KB, down from 83 KB. Cloudflare's injected challenge script was still the longest attributed task in each new trace. Lighthouse also measured higher host CPU performance in the new runs, which limits direct timing comparisons with the old audit.
 
 With native Stockfish paired and a 250 ms search limit, the first candidate appeared a median 0.56 s after playing a move (0.54 to 0.57 s across 21 opening moves in three sessions). The WebSocket relay sent no application messages and made no HTTP result requests during a 16-second idle sample. The old polling relay took a median 2.71 s in an earlier seven-move test with the same search limit.
 
 ### CLI benchmarks
 
-December 2026 Linux x86-64 measurements on a Ryzen 5 4600H. Each row shows medians from interleaved runs: 20 fresh processes for `--help`, 15 for the offline PGN command, and 15 in-process batches for PGN parsing and snapshot creation. The offline command used the same pinned Stockfish executable with `--seconds .25 --threads 1 --hash 24 --multipv 3`, so its wall time includes engine startup, search, and shutdown. The snapshot test parsed and serialized championship Game 12 with recorded clocks, without running Stockfish.
+December 2026 Linux x86-64 measurements on a Ryzen 5 4600H. The table shows median wall times across 20 launches for `--help` and 15 for offline PGN analysis per configuration. The offline command used the same pinned Stockfish executable with `--seconds .25 --threads 1 --hash 24 --multipv 3`.
 
-| Launch method | `--help` | Short PGN analysis | Parse and serialize a game |
-|---|---:|---:|---:|
-| GitHub executable (Python 3.13.18) | 448 ms | 1,188 ms | |
-| Checkout (Python 3.13.18) | 268 ms | 1,010 ms | 2.53 ms |
-| Checkout (Python 3.11.18) | 261 ms | 1,003 ms | 2.88 ms |
-| Checkout (Python 3.15.2) | 288 ms | 1,031 ms | 2.48 ms |
-| Checkout via `uv run` (Python 3.15.2) | 317 ms | 1,023 ms | |
-| Checkout (Python 3.16.0a2, preview) | 275 ms | 992 ms | 2.41 ms |
+| Launch method | `--help` | Short PGN analysis |
+|---|---:|---:|
+| Standalone executable | 448 ms | 1,188 ms |
+| Checkout, across tested Python versions and launch methods | 261 to 317 ms | 992 to 1,031 ms |
 
 On the same Python version, the checkout cut wall time by about 40% for `--help` and 15% for short PGN analysis. The [single-file executable unpacks at startup](https://pyinstaller.org/en/stable/advanced-topics.html#the-bootstrap-process-in-detail). Both installs hand the search to the same native Stockfish process, so the checkout's main performance advantage is shorter startup.
 
-Python 3.15 reduced parsing and snapshot time by about 14% compared with 3.11, saving about 0.4 ms per game in this test. It did not improve short-command wall time. Python 3.11 remains the minimum. [Python 3.16 is still in alpha](https://peps.python.org/pep-0826/#schedule).
+Python 3.15 cut parsing and snapshot time for championship Game 12 by about 14% versus 3.11, saving 0.4 ms per game in the in-process test. It did not improve short-command wall time, so Python 3.11 remains the minimum. [Python 3.16 is still in alpha](https://peps.python.org/pep-0826/#schedule).
 
 ## Development
 
