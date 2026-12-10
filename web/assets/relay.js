@@ -1,5 +1,5 @@
 // The server answers pings without waking the Durable Object.
-export function connectRelay(path, { protocols, onMessage, onClose }) {
+export function connectRelay(path, { protocols, onMessage, onClose, onOpen, signal, reconnect = true }) {
   let socket;
   let timer;
   let heartbeat;
@@ -12,6 +12,7 @@ export function connectRelay(path, { protocols, onMessage, onClose }) {
     relay.addEventListener("open", () => {
       if (socket !== relay) return;
       retry = 1_000;
+      onOpen?.();
       heartbeat = setInterval(() => {
         if (awaitingPong) relay.close();
         else if (relay.readyState === WebSocket.OPEN) {
@@ -29,21 +30,25 @@ export function connectRelay(path, { protocols, onMessage, onClose }) {
       if (socket !== relay) return;
       clearInterval(heartbeat);
       onClose();
-      timer = setTimeout(connect, retry);
-      retry = Math.min(retry * 2, 30_000);
+      if (reconnect) {
+        timer = setTimeout(connect, retry);
+        retry = Math.min(retry * 2, 30_000);
+      }
     });
   }
 
-  window.addEventListener("pagehide", () => {
+  function disconnect() {
     clearTimeout(timer);
     clearInterval(heartbeat);
     socket?.close();
     socket = null;
-  });
-  window.addEventListener("pageshow", (event) => {
+  }
+  window.addEventListener("pagehide", disconnect, { signal });
+  if (reconnect) window.addEventListener("pageshow", (event) => {
     if (event.persisted) connect();
-  });
-  connect();
+  }, { signal });
+  signal?.addEventListener("abort", disconnect, { once: true });
+  if (!signal?.aborted) connect();
 
   return (value) => {
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(value));

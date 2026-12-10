@@ -4,6 +4,7 @@ import { connectRelay } from "./relay.js";
 const LOW_TIME_SECONDS = 300;
 const params = new URLSearchParams(location.search);
 const browseMode = ["broadcast", "round", "game"].some((name) => params.has(name));
+const hosted = !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
 // "offline" means an intentional one-off snapshot (a finished fetch or a local PGN), not a fault.
 const STATUS_TITLES = {
   connecting: "Connecting",
@@ -43,9 +44,8 @@ const cloudViews = new Map();
 const cloudKey = (game) => `${game.id} ${game.fen}`;
 const exactKey = (game, fen = game.fen) => `${game.variant ?? "standard"} ${fen}`;
 let broadcastApi = null;
-// While the championship publisher is offline, the browser follows Lichess itself.
-// Games the relay still sends are kept aside for their saved evaluations.
-const mirror = { active: false, starting: false, retained: new Map() };
+// The hosted championship board follows Lichess. The relay supplements its exact position.
+const mirror = { active: false, starting: false, online: false, retained: new Map(), games: new Map() };
 const publisherOffline = () => mirror.active || state.status.state === "publisher_offline";
 const browsePublisher = { online: false, games: new Map() };
 
@@ -178,6 +178,10 @@ function scoreAt(game, ply) {
     const fen = ply === count ? game.fen : historyFor(game)?.[ply]?.fen;
     const exact = fen && exactEvals.get(exactKey(game, fen))?.lines[0];
     if (exact && !(ply === count && game.terminal)) return { text: exact.eval, best: exact.move };
+  }
+  if (mirror.active && mirror.online && ply === count) {
+    const native = publishedLines(game, ply)[0];
+    if (native?.eval) return { text: native.eval, best: native.move };
   }
   const stored = game.evals?.[ply];
   if (stored) return { text: stored[0], best: stored[1] };
@@ -688,11 +692,13 @@ function savedLines(saved) {
 
 function publishedLines(game, ply) {
   if (!game || (game.public_game && game.result === "*")) return [];
-  const published = browsePublisher.games.get(game.publisher_id);
+  const published = (mirror.active ? mirror.retained : browsePublisher.games).get(game.publisher_id ?? game.id);
   if (!published || published.starting_fen !== game.starting_fen || published.moves.length < ply ||
       !game.moves.slice(0, ply).every((san, index) => san === published.moves[index])) return [];
   return published.moves.length === ply ? published.lines ?? [] : savedLines(published.evals?.[ply]);
 }
+
+const nativeOnline = () => mirror.active ? mirror.online : browsePublisher.online;
 
 function withExact(game) {
   if (!game || game.terminal || (game.public_game && game.result === "*")) return game;
@@ -719,10 +725,12 @@ function viewedGame() {
   const entry = state.ply === null ? null : historyFor(game)?.[state.ply];
   if (!entry || state.ply >= game.moves.length || entry.fen !== state.review.fen) {
     leaveReview();
-    if (browseMode && game) {
+    if ((browseMode || mirror.active) && game) {
       const lines = publishedLines(game, game.moves.length);
-      if (lines.length && browsePublisher.online) {
-        return withExact({ ...game, lines, published_analysis: true, provider: "Flagfall Stockfish", analysis_state: "complete" });
+      if (lines.length && nativeOnline()) {
+        const native = mirror.retained.get(game.publisher_id ?? game.id);
+        return withExact({ ...game, lines, masters: native?.moves.length === game.moves.length ? native.masters : game.masters,
+          published_analysis: true, provider: "Flagfall Stockfish", analysis_state: native?.analysis_state ?? "complete" });
       }
       if (lines.length) return withRemote({ ...game, local_lines: lines });
     }
@@ -740,12 +748,12 @@ function viewedGame() {
   return withRemote({
     ...game, ...state.review, reviewing: true, variant: game.variant ?? "standard", fen: entry.fen,
     last_move: entry.label, last_move_uci: entry.uci, moves: game.moves.slice(0, state.ply),
-    terminal: entry.terminal, clocks, masters: null, prefer_local: browseMode ? browsePublisher.online : !publisherOffline(),
+    terminal: entry.terminal, clocks, masters: null, prefer_local: browseMode || mirror.active ? nativeOnline() : !publisherOffline(),
   });
 }
 
 function analyseReview(game, fen) {
-  const lines = browseMode ? publishedLines(game, state.ply) : savedLines(game.evals?.[state.ply]);
+  const lines = browseMode || mirror.active ? publishedLines(game, state.ply) : savedLines(game.evals?.[state.ply]);
   cloudViews.delete(cloudKey({ id: game.id, fen }));
   state.review = {
     fen, lines, local_lines: lines, analysis_state: "cloud_waiting",
@@ -1056,14 +1064,12 @@ function mirrorGames(games) {
   if (!mirror.active) return null;
   for (const game of games.values()) {
     const previous = state.games.get(game.id);
-    const saved = mirror.retained.get(game.id);
-    if (saved && saved.starting_fen === game.starting_fen && saved.moves.every((san, index) => san === game.moves[index])) {
-      game.evals = game.evals.map((value, ply) => saved.evals?.[ply] ?? value);
-      if (saved.fen === game.fen) {
-        game.local_lines = saved.lines;
-        game.masters = saved.masters;
-      }
+    if (previous?._nativeFallback && previous.starting_fen === game.starting_fen &&
+        game.moves.every((san, ply) => san === previous.moves[ply]) && (previous.moves.length > game.moves.length ||
+        (previous.moves.length === game.moves.length && previous.result !== "*" && game.result === "*"))) {
+      continue;
     }
+    syncMirrorEvals(game);
     if (previous?.fen === game.fen) {
       const searching = ["searching", "restoring"].includes(previous.analysis_state);
       Object.assign(game, {
@@ -1077,7 +1083,24 @@ function mirrorGames(games) {
     }
     onGame(game);
   }
+  mirror.games = games;
   return state.games.get(state.selectedId) ?? null;
+}
+
+function syncMirrorEvals(game) {
+  if (!game?.evals) return false;
+  const saved = mirror.retained.get(game.publisher_id ?? game.id);
+  if (!saved?.evals || saved.starting_fen !== game.starting_fen) return false;
+  const divergedAt = saved.moves.findIndex((san, ply) => san !== game.moves[ply]);
+  const matchedPlies = divergedAt === -1 ? saved.moves.length : divergedAt;
+  const evals = game.evals.map((entry, ply) => ply <= matchedPlies ? saved.evals[ply] ?? entry : entry);
+  if (JSON.stringify(game.evals) === JSON.stringify(evals)) return false;
+  game.evals = evals;
+  return true;
+}
+
+function championshipFeed(games) {
+  return [...games.values()].every((game) => /^FIDE World Chess Championship 2026$/i.test(game.event ?? "") || mirror.games.has(game.id));
 }
 
 async function startMirror() {
@@ -1091,37 +1114,66 @@ async function startMirror() {
   } finally {
     mirror.starting = false;
   }
-  if (state.status.state !== "publisher_offline" || mirror.active) return;
+  if (mirror.active || (state.status.state !== "publisher_offline" && (!hosted || state.status.state === "offline" || !championshipFeed(state.games)))) return;
   mirror.active = true;
+  mirror.online = state.status.state === "connected";
   mirror.retained = new Map(state.games);
   api.startMirror();
+}
+
+function publisherCaughtUp() {
+  for (const game of mirror.games.values()) {
+    if (!game.moves.length) continue;
+    const native = mirror.retained.get(game.id);
+    if (!native) {
+      // Another event can be published intentionally. An older round of this event must catch up.
+      if (!mirror.retained.size || [...mirror.retained.values()].some(({ event }) => event === game.event)) return false;
+    } else if (native.moves.length < game.moves.length ||
+        (native.moves.length === game.moves.length && game.result !== "*" && native.result === "*")) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function stopMirror() {
   if (!mirror.active) return;
   mirror.active = false;
+  mirror.online = false;
   broadcastApi?.stopMirror();
-  // Restore the relay's copies; it resends anything that changes.
-  for (const [id, game] of mirror.retained) state.games.set(id, game);
-  mirror.retained.clear();
+  // The relay sends deltas, so its retained copies form the full roster on recovery.
+  for (const game of mirror.retained.values()) {
+    const previous = state.games.get(game.id);
+    game._movedAt = previous?.fen === game.fen ? previous._movedAt : Date.parse(game.received_at) || Date.now();
+  }
+  state.games = mirror.retained;
+  mirror.retained = new Map();
+  mirror.games = new Map();
   const stay = (state.pinned || state.ply !== null) && state.games.has(state.selectedId);
   select(stay ? state.selectedId : latestGameId(), { pinned: state.pinned });
 }
 
-function updateBrowsePublisher(update) {
+function updatePublishedAnalysis(update) {
   const game = state.games.get(state.selectedId);
   const ply = state.ply ?? game?.moves.length;
   const before = publishedLines(game, ply);
-  const wasOnline = browsePublisher.online;
+  const wasOnline = nativeOnline();
   update();
+  const evalsChanged = mirror.active && syncMirrorEvals(game);
   const after = publishedLines(game, ply);
-  if ((!before.length && !after.length) || (wasOnline === browsePublisher.online && JSON.stringify(before) === JSON.stringify(after))) return;
+  if ((!before.length && !after.length) || (wasOnline === nativeOnline() && JSON.stringify(before) === JSON.stringify(after))) {
+    if (mirror.active) renderMasters(viewedGame());
+    if (evalsChanged) renderMoves(game, false);
+    return;
+  }
   const view = viewedGame();
   if (view?.reviewing) analyseReview(game, view.fen);
   else {
     renderEval(view);
     renderLines(view);
-    if (view) broadcastApi.choose(view, false, true);
+    renderMoves(game, false);
+    if (mirror.active) renderMasters(view);
+    if (view && (wasOnline !== nativeOnline() || Boolean(before.length) !== Boolean(after.length))) broadcastApi?.choose(view, false, true);
   }
 }
 
@@ -1129,6 +1181,7 @@ function connect() {
   const stale = { state: "publisher_offline", message: "Waiting for the local engine" };
   let expiry;
   let statusKey;
+  const firstSnapshot = browseMode ? null : setTimeout(() => showStatus(stale), 10_000);
 
   function showStatus(status) {
     const key = JSON.stringify(status);
@@ -1137,12 +1190,15 @@ function connect() {
     const offline = status.state === "publisher_offline";
     if (offline) showEngineLimits(null);
     if (browseMode) {
-      updateBrowsePublisher(() => { browsePublisher.online = !offline; });
+      updatePublishedAnalysis(() => { browsePublisher.online = !offline; });
       return;
     }
     state.link = "open";
     // The mirror reports its own status once it starts.
-    if (offline && mirror.active) return;
+    if (offline && mirror.active) {
+      if (hosted) updatePublishedAnalysis(() => { mirror.online = false; });
+      return;
+    }
     const changed = offline !== publisherOffline();
     state.status = status;
     if (offline) startMirror();
@@ -1155,26 +1211,50 @@ function connect() {
 
   connectRelay("/events", {
     onMessage({ status, engine, expiresIn, games, ids }) {
+      clearTimeout(firstSnapshot);
       clearTimeout(expiry);
       expiry = expiresIn > 0 ? setTimeout(() => showStatus(stale), expiresIn) : null;
-      showStatus(status);
-      if (!browseMode) showEngineLimits(status.state === "publisher_offline" ? null : engine);
       const roster = new Set(ids);
       if (browseMode) {
+        showStatus(status);
         if (games.length || browsePublisher.games.size !== roster.size) {
-          updateBrowsePublisher(() => {
+          updatePublishedAnalysis(() => {
             for (const game of games) browsePublisher.games.set(game.id, game);
             for (const id of browsePublisher.games.keys()) if (!roster.has(id)) browsePublisher.games.delete(id);
           });
         }
         return;
       }
+      if (hosted && mirror.active) {
+        const retained = new Map(mirror.retained);
+        for (const game of games) retained.set(game.id, game);
+        for (const id of retained.keys()) if (!roster.has(id)) retained.delete(id);
+        if (status.state !== "offline" && (status.state === "publisher_offline" || championshipFeed(retained))) {
+          updatePublishedAnalysis(() => {
+            mirror.retained = retained;
+            mirror.online = status.state !== "publisher_offline";
+          });
+          showEngineLimits(mirror.online ? engine : null);
+          if (!mirror.games.size && mirror.online) for (const game of retained.values()) onGame({ ...game, _nativeFallback: true });
+          return;
+        }
+        mirror.retained = retained;
+        stopMirror();
+        statusKey = null;
+      }
       if (mirror.active) {
         for (const game of games) mirror.retained.set(game.id, game);
         for (const id of mirror.retained.keys()) if (!roster.has(id)) mirror.retained.delete(id);
+        if (status.state !== "offline" && status.state !== "publisher_offline" && !publisherCaughtUp()) return;
+      }
+      const wasMirroring = mirror.active;
+      showStatus(status);
+      showEngineLimits(publisherOffline() ? null : engine);
+      if (wasMirroring) {
         return;
       }
       for (const game of games) onGame(game);
+      if (hosted && status.state !== "offline" && championshipFeed(state.games)) startMirror();
       let changed = false;
       for (const id of state.games.keys()) {
         if (!roster.has(id)) {
@@ -1187,9 +1267,11 @@ function connect() {
       else select(latestGameId(), { pinned: false });
     },
     onClose() {
+      clearTimeout(firstSnapshot);
       statusKey = null;
       showEngineLimits(null);
-      if (browseMode) updateBrowsePublisher(() => { browsePublisher.online = false; });
+      if (browseMode) updatePublishedAnalysis(() => { browsePublisher.online = false; });
+      else if (hosted && mirror.active) updatePublishedAnalysis(() => { mirror.online = false; });
       else if (!mirror.active) {
         state.link = "lost";
         renderLink();
@@ -1273,7 +1355,7 @@ $("game-list").addEventListener("click", (event) => {
   if (browseMode) {
     loadBroadcasts().then(({ choose }) => choose(state.games.get(state.selectedId), true));
     if (matchMedia("(max-width: 880px)").matches) $("game-title").focus();
-  }
+  } else if (mirror.active) broadcastApi?.choose(viewedGame(), false, true);
 });
 
 $("game-list").addEventListener("focusin", (event) => {
@@ -1303,7 +1385,10 @@ $("game-list").addEventListener("keydown", (event) => {
   }
 });
 
-$("follow").addEventListener("click", () => select(latestGameId(), { pinned: false }));
+$("follow").addEventListener("click", () => {
+  select(latestGameId(), { pinned: false });
+  if (mirror.active) broadcastApi?.choose(viewedGame(), false, true);
+});
 
 renderGame(true);
 renderLink();
@@ -1328,4 +1413,5 @@ $("event-switch")?.addEventListener("click", () => {
 });
 
 if (browseMode) loadBroadcasts().then(({ openRoute }) => openRoute()).catch(showBrowseError);
+else if (hosted) startMirror();
 connect();

@@ -37,6 +37,17 @@ export default {
       if (request.method !== "GET") return new Response(null, { status: 405 });
       return sesse(url, ctx);
     }
+    if (url.pathname === "/sesse/live") {
+      if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+      const path = url.searchParams.get("board") ?? SESSE_MAIN;
+      if (!SESSE_FEED.test(path)) return new Response(null, { status: 400 });
+      if (path !== SESSE_MAIN) {
+        const main = await sesseReport(SESSE_MAIN, 15, url.origin, ctx);
+        if (!main.ok) return main;
+        if (!(await main.json()).boards.some((board) => board.path === path)) return new Response(null, { status: 404 });
+      }
+      return env.SESSE_LIVE.getByName(path).fetch(new Request(`${SESSE}${path}`, request));
+    }
     return env.ASSETS.fetch(request);
   },
 };
@@ -44,6 +55,7 @@ export default {
 const SESSE = "https://analysis.sesse.net";
 const SESSE_MAIN = "/analysis.pl";
 const SESSE_FEED = /^\/(?:[\w-]+\/)*[\w-]+\.(?:pl|json)$/;
+const SESSE_HEADERS = { "User-Agent": "Flagfall (+https://github.com/AaravJuneja/flagfall)" };
 const FEN = /^[1-8pnbrqkPNBRQK/]{15,71} [wb] (?:-|[KQkqA-Ha-h]{1,4}) (?:-|[a-h][36]) \d{1,3} \d{1,4}$/;
 
 async function sesse(url, ctx) {
@@ -75,6 +87,22 @@ function sesseBoards(games) {
   });
 }
 
+function sesseBody(data, path) {
+  return {
+    fen: data.position?.fen ?? null,
+    starting_fen: data.position?.start_fen ?? null,
+    white: data.position?.player_w ?? null,
+    black: data.position?.player_b ?? null,
+    moves: data.position?.history ?? null,
+    boards: path === SESSE_MAIN ? sesseBoards(data.games) : [],
+    depth: Number(data.depth) || null,
+    score: data.score ?? null,
+    pv: data.pv ?? [],
+    lines: Object.values(data.refutation_lines ?? {}).map(({ depth, score, pv }) => ({ depth: Number(depth) || null, score, pv })),
+    engine: data.engine?.name ?? null,
+  };
+}
+
 // Cache the shared feeds at the edge and relay only what the viewer uses.
 async function sesseReport(path, ttl, origin, ctx) {
   const key = new Request(`${origin}/sesse-cache/v2${path}`);
@@ -84,7 +112,7 @@ async function sesseReport(path, ttl, origin, ctx) {
   let upstream;
   try {
     upstream = await fetch(SESSE + path, {
-      headers: { "User-Agent": "Flagfall (+https://github.com/AaravJuneja/flagfall)" },
+      headers: SESSE_HEADERS,
       signal: AbortSignal.timeout(8_000),
       redirect: "manual",
     });
@@ -101,30 +129,128 @@ async function sesseReport(path, ttl, origin, ctx) {
   } else if (upstream.ok) {
     let data;
     try {
-      data = await upstream.json();
+      data = sesseBody(await upstream.json(), path);
     } catch {
       return new Response(null, { status: 502 });
     }
-    const body = {
-      fen: data.position?.fen ?? null,
-      starting_fen: data.position?.start_fen ?? null,
-      white: data.position?.player_w ?? null,
-      black: data.position?.player_b ?? null,
-      moves: data.position?.history ?? null,
-      boards: path === SESSE_MAIN ? sesseBoards(data.games) : [],
-      depth: Number(data.depth) || null,
-      score: data.score ?? null,
-      pv: data.pv ?? [],
-      lines: Object.values(data.refutation_lines ?? {}).map(({ depth, score, pv }) => ({ depth: Number(depth) || null, score, pv })),
-      engine: data.engine?.name ?? null,
-    };
-    response = Response.json(body, { headers: { "Cache-Control": `public, max-age=${ttl}` } });
+    response = Response.json(data, { headers: { "Cache-Control": `public, max-age=${ttl}` } });
   } else {
     await upstream.body?.cancel();
     return new Response(null, { status: 502 });
   }
   ctx.waitUntil(caches.default.put(key, response.clone()));
   return response;
+}
+
+// Sesse sends ordered JSON deltas against X-RGLM, or a full report if its base is gone.
+function applySesseDelta(previous, delta) {
+  let report = structuredClone(previous);
+  for (const [keys, value] of delta) {
+    if (!Array.isArray(keys) || keys.some((key) => typeof key !== "number" &&
+        (typeof key !== "string" || ["__proto__", "constructor", "prototype"].includes(key)))) throw new Error("Invalid Sesse delta");
+    if (!keys.length) {
+      report = value;
+      continue;
+    }
+    let target = report;
+    for (const key of keys.slice(0, -1)) {
+      if (!Object.hasOwn(target, key)) throw new Error("Sesse delta base is missing");
+      target = target[key];
+    }
+    const key = keys.at(-1);
+    if (value !== undefined) target[key] = value;
+    else if (Array.isArray(target)) target.splice(key, 1);
+    else delete target[key];
+  }
+  return report;
+}
+
+export class SesseLive extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  fetch(request) {
+    const path = new URL(request.url).pathname;
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server);
+    if (this.update) server.send(this.update);
+    if (!this.watch || this.watch.signal.aborted) {
+      const watch = new AbortController();
+      this.watch = watch;
+      this.ctx.waitUntil(this.follow(path, watch).finally(() => {
+        if (this.watch === watch) this.watch = null;
+      }));
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  webSocketClose(socket) {
+    if (!this.ctx.getWebSockets().some((peer) => peer !== socket && peer.readyState === WebSocket.OPEN)) this.watch?.abort();
+  }
+
+  async follow(path, watch) {
+    while (!watch.signal.aborted) {
+      const previous = this.update;
+      // A new viewer joining this feed shares this upstream loop.
+      const status = this.retryAt > Date.now() ? 429 : await this.poll(path, watch.signal);
+      if (watch.signal.aborted) return;
+      if (status !== 200 && status !== 204) {
+        for (const socket of this.ctx.getWebSockets()) {
+          if (socket.readyState !== WebSocket.OPEN) continue;
+          if (status === 429) socket.send(JSON.stringify({ retryAt: this.retryAt }));
+          socket.close(1013, "Sesse unavailable");
+        }
+        return;
+      }
+      if (previous === this.update) continue;
+      for (const socket of this.ctx.getWebSockets()) {
+        if (socket.readyState === WebSocket.OPEN) socket.send(this.update);
+      }
+    }
+  }
+
+  async poll(path, signal) {
+    const delay = (this.polledAt ?? 0) + 500 - Date.now();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (signal.aborted) return 204;
+    this.polledAt = Date.now();
+    const version = this.resyncAt > Date.now() ? this.version : null;
+    const url = new URL(path, SESSE);
+    if (version) url.searchParams.set("ims", version);
+    const timeout = AbortSignal.timeout(version ? 55_000 : 8_000);
+    try {
+      const response = await fetch(url, { headers: SESSE_HEADERS, signal: AbortSignal.any([signal, timeout]), redirect: "manual" });
+      if (!response.ok) {
+        await response.body?.cancel();
+        if (response.status === 429) {
+          const retry = response.headers.get("Retry-After");
+          const delay = /^\d+$/.test(retry ?? "") ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+          this.retryAt = Date.now() + Math.max(60_000, delay || 0);
+          return 429;
+        }
+        return 502;
+      }
+      const revision = response.headers.get("X-RGLM");
+      const data = await response.json();
+      if (signal.aborted) return 204;
+      if (!/^\d{1,16}$/.test(revision ?? "")) throw new Error("Sesse version missing");
+      const report = Array.isArray(data) ? applySesseDelta(this.report, data) : data;
+      const body = sesseBody(report, path);
+      const key = JSON.stringify([body.white, body.black, body.starting_fen, body.moves, body.fen, body.depth, Boolean(body.pv.length), body.boards]);
+      if (this.key !== key) this.update = JSON.stringify({ report: body });
+      this.key = key;
+      this.report = report;
+      this.version = revision;
+      if (!version) this.resyncAt = Date.now() + 5 * 60_000;
+      return 200;
+    } catch {
+      if (signal.aborted || (timeout.aborted && version)) return 204;
+      this.resyncAt = 0;
+      return 502;
+    }
+  }
 }
 
 export class Feed extends DurableObject {
@@ -157,13 +283,15 @@ export class Feed extends DurableObject {
         ? { threads, hash_mib } : null;
       const update = { status: payload.status, games, engine, received: Date.now() };
       const previous = new Map((this.update?.games ?? []).map((game) => [game.id, JSON.stringify(game)]));
+      const storageStarted = Date.now();
       await this.ctx.storage.put("latest", update);
+      const storageTime = Date.now() - storageStarted;
       this.update = update;
       const frame = this.frame(games.filter((game) => previous.get(game.id) !== JSON.stringify(game)));
       for (const socket of this.ctx.getWebSockets()) {
         if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       }
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: 204, headers: { "Server-Timing": `feed-storage;dur=${storageTime}` } });
     }
 
     const [client, server] = Object.values(new WebSocketPair());

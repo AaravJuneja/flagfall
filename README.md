@@ -153,19 +153,19 @@ Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates th
 
 Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship.
 
-Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Selected live rounds are checked about every 30 seconds while the page is visible. Ordinary online games can be analysed once they finish.
+Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Visible live rounds stream PGN directly from Lichess and fall back to checking about every 10 seconds if the stream is interrupted. Ordinary online games can be analysed once they finish.
 
 ### Remote analysis
 
 While `chess` is publishing a game, Flagfall shows its live analysis and prefers its saved best move in replay. For positions without active local analysis, Flagfall uses the deepest matching line available. It compares these sources for the championship and any other game Sesse covers:
 
-- [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live and archived analysis of selected games. Flagfall checks the players, game history, and position. The Worker relays it at `/sesse` and caches it at the edge for 15 seconds (10 minutes for archive hits).
+- [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live and archived analysis of selected games. Watch opens one WebSocket for the live game and reuses it as moves arrive. The Worker shares one upstream long poll per Sesse feed and stops polling when the last viewer leaves. Flagfall checks the players, history, and exact position before showing a line, and keeps the deepest line received for that position. The `/sesse` endpoint still serves cached snapshots and archive hits.
 - Lichess cloud, checking both its one-line and three-line entries, which can differ in depth.
 - The [Lichess tablebase](https://lichess.org/api#tag/tablebase). Flagfall checks eligible endgames with up to eight pieces in standard chess and Chess960, and up to six in Atomic and Antichess. Only a proven result takes priority.
 - The last lines and saved evaluations from your local engine.
 - Stockfish Online at depth 15, requested automatically when nothing else reaches that depth.
 
-An exact tablebase result takes priority on the live board and in replay, even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. When the publisher is offline, the live position is checked again about every 30 seconds while the page is visible, because Sesse and Lichess keep searching.
+An exact tablebase result takes priority on the live board and in replay, even while the engine is publishing. Alternatives can come from a different source, and each line notes its depth and source when they differ. New moves trigger analysis for the new position. Sesse depth updates can refresh the displayed lines independently of the board and other providers.
 
 On Watch, open **Remote analysis sources** below the Stockfish lines to choose which services to query. All four are enabled by default, and your choices are saved in this browser. They apply to live viewing and replay. Native results, evaluations already included in Lichess game exports, and the Lichess game feed stay available. The scratch analysis board still checks eligible tablebases automatically.
 
@@ -214,8 +214,8 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ### How production runs
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
-- **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest championship board and analysis and pushes updates over WebSockets. Other Lichess games load directly in each visitor's browser. Private analysis sessions use separate WebSockets to relay positions and results without storing the games in Cloudflare. Idle sockets let both Durable Objects hibernate.
-- **When the publisher stops:** after about 75 seconds without an update, each open viewer follows the championship from Lichess and shows [remote analysis](#remote-analysis). While a round is live, the viewer checks its PGN about every 30 seconds when visible and caches tournament metadata for 60 seconds. It also checks for the final PGN if the round ends between polls. Evaluations your engine saved for earlier moves are kept, and the viewer switches back when the publisher returns.
+- **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest native game snapshot and pushes updates over WebSockets. Private analysis sessions use separate WebSockets without storing the games in Cloudflare. A third Durable Object class relays Sesse's live reports without storing history.
+- **Live championship:** Hosted Watch streams the board directly from Lichess. A connected `chess` publisher supplies matching analysis and saved evaluations. Watch uses [remote analysis](#remote-analysis) when the publisher is behind or offline. Tournament metadata is cached for 60 seconds, and Watch fetches the final PGN if needed. Explicitly published games from other events and one-off PGNs can still be shown on Watch.
 
 ## Feed and engine choices
 
@@ -232,11 +232,15 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 ## Stack
 
-`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public feed and a separate object per private analysis session.
+`uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public native feed, one per private analysis session, and one per live Sesse feed.
 
 ## Performance
 
-### Hosted viewer
+See the [full performance and release audit](AUDIT.md) for the latest controlled comparison, live feed checks, and the remaining production measurements.
+
+In three cold local mobile runs per build, Watch's median board-ready time was 1.44 s, down from 1.57 s on `7952efc`, with 3.2 KB more compressed transfer and 7 ms more blocking. Analysis remained at about 0.73 s. Both builds received the same finished-game fixture and the test excluded public network latency.
+
+### Historical hosted Lighthouse benchmark
 
 Three cold Lighthouse 13.7 runs per page on [the December 2026 deployment](https://github.com/AaravJuneja/flagfall/commit/7019398), using Chrome 155 with simulated slow 4G and 4× CPU slowdown. Watch loaded the finished championship Game 12 from Lichess with the publisher offline. Analysis opened unpaired. These are lab medians.
 

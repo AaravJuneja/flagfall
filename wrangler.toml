@@ -28,3 +28,11 @@ class_name = "AnalysisSession"
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AnalysisSession"]
+
+[[durable_objects.bindings]]
+name = "SESSE_LIVE"
+class_name = "SesseLive"
+
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["SesseLive"]

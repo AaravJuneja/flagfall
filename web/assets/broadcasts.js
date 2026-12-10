@@ -1,10 +1,12 @@
 import {
-  analysisDelay, analysisKey, cachedAnalysis, directory, evaluate, getPublicGame, getRoundGames,
-  getRoundInfo, getTour, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame,
+  acceptLiveSesse, analysisDelay, analysisKey, cachedAnalysis, directory, evaluate, followsSesse, getPublicGame,
+  getRoundGames, getRoundInfo, getTour, liveSesse, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame, streamRoundGames,
 } from "./broadcast-data.js";
 
 const CHAMPIONSHIP = "qfkdt8mn";
 const REFRESH = 30_000;
+const ROUND_REFRESH = 10_000;
+const METADATA_REFRESH = 60_000;
 const $ = (id) => document.getElementById(id);
 
 function route({ tour, round, board, game }) {
@@ -35,8 +37,10 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   let refreshAt = 0;
   let refreshing = false;
   let refreshAgain = false;
+  let roundStream;
   let analysisTimer;
   let analysis;
+  let sesseWatch;
   let selectedKey;
 
   function eventGroup(title) {
@@ -146,6 +150,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   });
 
   function scheduleRefresh(delay) {
+    delay = Math.max(0, delay);
     clearTimeout(refreshTimer);
     refreshAt = Date.now() + delay;
     if (!document.hidden) refreshTimer = setTimeout(refresh, Math.min(delay, 2_147_483_647));
@@ -170,7 +175,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     refreshing = true;
     try {
       if (source.mirror) await refreshMirror(source);
-      else await refreshRound();
+      else await refreshRound(source);
     } finally {
       refreshing = false;
     }
@@ -180,29 +185,98 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     }
   }
 
-  // Without the local engine, follow the championship's current round from Lichess directly.
+  function stopRoundStream() {
+    const stream = roundStream;
+    roundStream = null;
+    stream?.controller.abort();
+  }
+
+  function showRoundGames(current, games, { seen, final = false } = {}) {
+    const merged = new Map(current.games);
+    let changed = false;
+    for (const [id, game] of games) {
+      const previous = merged.get(id);
+      const sameHistory = previous?.starting_fen === game.starting_fen && previous &&
+        game.moves.every((san, ply) => san === previous.moves[ply]);
+      if (sameHistory && (!seen?.has(id) || previous.result !== "*") && !final &&
+          (game.moves.length < previous.moves.length || (previous.result !== "*" && game.result === "*"))) continue;
+      seen?.add(id);
+      if (previous && JSON.stringify({ ...previous, received_at: null }) === JSON.stringify({ ...game, received_at: null })) continue;
+      merged.set(id, game);
+      changed = true;
+    }
+    if (!changed) return;
+    current.games = merged;
+    const display = new Map([...merged].map(([id, game]) => [id, { ...game }]));
+    const shown = current.mirror ? mirrorGames(display) : present(display, merged.has(current.board) ? current.board : undefined);
+    if (shown) {
+      if (!current.mirror) current.board ??= shown.id;
+      choose(shown);
+    }
+  }
+
+  async function followRound(current, round) {
+    if (document.hidden) return ROUND_REFRESH;
+    if (current.round?.id !== round.id) {
+      stopRoundStream();
+      current.games = new Map();
+      current.streamRetryAt = 0;
+      current.final = false;
+    }
+    current.round = round;
+    if (round.finished) stopRoundStream();
+    if (!round.finished && (!round.startsAt || round.startsAt <= Date.now() || round.ongoing)) {
+      if (roundStream) return METADATA_REFRESH;
+      if (!(current.streamRetryAt > Date.now())) {
+        const controller = new AbortController();
+        const stream = { controller };
+        roundStream = stream;
+        const seen = new Set();
+        setStatus("connected", "Following the live Lichess stream.");
+        (async () => {
+          let error;
+          try {
+            for await (const games of streamRoundGames(round.id, controller, { urlIds: current.mirror })) {
+              if (roundStream !== stream || source !== current) return;
+              showRoundGames(current, games, { seen });
+            }
+          } catch (cause) {
+            error = cause;
+          }
+          if (roundStream !== stream || source !== current) return;
+          stopRoundStream();
+          current.streamRetryAt = Math.max(Date.now() + METADATA_REFRESH, error?.retryAt ?? 0);
+          setStatus("reconnecting", error?.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` :
+            "Lichess stream interrupted. Checking for moves.");
+          scheduleRefresh(error?.retryAt ? error.retryAt - Date.now() : 0);
+        })();
+        return METADATA_REFRESH;
+      }
+    }
+    if (!current.final) {
+      const games = await getRoundGames(round.id, undefined, { urlIds: current.mirror });
+      if (source !== current || document.hidden) return ROUND_REFRESH;
+      showRoundGames(current, games, { final: round.finished });
+      current.final = round.finished && games.size > 0 && [...games.values()].every((game) => game.result !== "*");
+    }
+    return ROUND_REFRESH;
+  }
+
+  // Follow the current championship round without polling its PGN while the stream is healthy.
   async function refreshMirror(current) {
-    let delay = REFRESH;
+    let delay = current.round?.ongoing ? ROUND_REFRESH : REFRESH;
     try {
       const { rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
       const round = rounds.find((entry) => entry.ongoing) ?? rounds.find((entry) => entry.id === defaultRoundId) ??
         rounds.findLast((entry) => entry.finished) ?? rounds[0];
       const next = rounds.find((entry) => !entry.finished && !entry.ongoing && entry !== round);
       if (!round || source !== current) return;
-      if (round.ongoing || round.id !== current.round?.id || (round.finished && !current.final)) {
-        const games = await getRoundGames(round.id, undefined, { urlIds: true });
-        if (source !== current) return;
-        current.round = round;
-        current.final = round.finished && games.size > 0 && [...games.values()].every((game) => game.result !== "*");
-        const shown = mirrorGames(games);
-        if (shown) choose(shown, false, false, true);
-      } else {
-        const shown = selected();
-        if (shown) choose(shown, false, false, true);
-      }
+      delay = await followRound(current, round);
+      if (source !== current) return;
       if (round.ongoing) {
-        setStatus("connected", "Local engine offline. Following Lichess with remote analysis.");
+        if (!roundStream) setStatus("connected", "Checking Lichess for moves every 10 s.");
       } else if (round.finished && !current.final) {
+        delay = ROUND_REFRESH;
         setStatus("offline", "Local engine offline. Waiting for the final game update from Lichess.");
       } else if (next?.startsAt > Date.now()) {
         setStatus("upcoming", `Local engine offline. ${next.name} starts ${dateTime(next.startsAt)}.`);
@@ -213,6 +287,10 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
       }
     } catch (error) {
       if (source !== current) return;
+      if (roundStream) {
+        scheduleRefresh(Math.max(METADATA_REFRESH, (error.retryAt ?? 0) - Date.now()));
+        return;
+      }
       if (error.retryAt) delay = Math.max(REFRESH, error.retryAt - Date.now());
       setStatus("reconnecting", error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` :
         "Local engine offline, and Lichess didn't respond. Checking again shortly.");
@@ -230,31 +308,43 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   function stopMirror() {
     if (!source?.mirror) return;
     source = null;
+    stopRoundStream();
     clearTimeout(refreshTimer);
     refreshAt = 0;
     selectedKey = null;
     clearAnalysis();
   }
 
-  async function refreshRound() {
+  async function refreshRound(current) {
+    const interval = current.game ? REFRESH : ROUND_REFRESH;
     try {
-      const games = source.game ? await getPublicGame(source.game) : await getRoundGames(source.round.id);
-      const shown = present(games, source.board);
-      source.board = shown?.id;
-      if (shown) choose(shown, false, false, true);
-      const unfinished = !games.size || [...games.values()].some((game) => game.result === "*");
-      source.finished ||= !unfinished;
-      const beforeStart = !source.round?.ongoing && source.round?.startsAt > Date.now();
-      if (source.finished) setStatus("offline", "Lichess game snapshot");
-      else if (beforeStart) setStatus("upcoming", `Starts ${dateTime(source.round.startsAt)}`);
-      else setStatus("connected", source.game ? "Lichess delays moves from ongoing games" : "Checking Lichess every 30 s");
-      if (!source.finished) scheduleRefresh(beforeStart ? source.round.startsAt - Date.now() : REFRESH);
+      if (current.game) {
+        const games = await getPublicGame(current.game);
+        showRoundGames(current, games);
+        const finished = games.size > 0 && [...games.values()].every((game) => game.result !== "*");
+        setStatus(finished ? "offline" : "connected", finished ? "Lichess game snapshot" : "Lichess delays moves from ongoing games");
+        if (!finished) scheduleRefresh(interval);
+        return;
+      }
+      const { rounds } = await getTour(current.tour);
+      const round = rounds.find(({ id }) => id === current.round.id) ?? current.round;
+      if (source !== current) return;
+      const delay = await followRound(current, round);
+      const beforeStart = !round.ongoing && round.startsAt > Date.now();
+      if (current.final) setStatus("offline", "Lichess game snapshot");
+      else if (beforeStart) setStatus("upcoming", `Starts ${dateTime(round.startsAt)}`);
+      else if (!roundStream) setStatus("connected", `Checking Lichess every ${interval / 1000} s`);
+      if (!current.final) scheduleRefresh(beforeStart ? round.startsAt - Date.now() : delay);
     } catch (error) {
+      if (roundStream) {
+        scheduleRefresh(Math.max(METADATA_REFRESH, (error.retryAt ?? 0) - Date.now()));
+        return;
+      }
       if (error.status === 404 || error.status === 403) {
         setStatus("unavailable", "Lichess has no public game or round with that ID.");
         setContext({ emptyTitle: "Game or round unavailable" });
       } else {
-        const delay = error.retryAt ? Math.max(REFRESH, error.retryAt - Date.now()) : REFRESH;
+        const delay = error.retryAt ? Math.max(interval, error.retryAt - Date.now()) : interval;
         setStatus("reconnecting", error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` : "Lichess didn't respond. Checking again shortly.");
         scheduleRefresh(delay);
       }
@@ -263,17 +353,56 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
 
   function updateAnalysis(game, result) {
     const current = selected();
-    if (current && current.id === game.id && current.published_analysis === game.published_analysis &&
+    if (current && current.id === game.id && current.result === game.result && current.published_analysis === game.published_analysis &&
         analysisKey(current) === analysisKey(game)) setAnalysis(current, result);
   }
 
-  function clearAnalysis() {
+  function cancelEvaluation() {
     clearTimeout(analysisTimer);
     analysis?.abort();
   }
 
+  function clearAnalysis() {
+    cancelEvaluation();
+    stopSesse();
+  }
+
+  function stopSesse() {
+    sesseWatch?.controller.abort();
+    sesseWatch = null;
+  }
+
+  function showSesse(game, disabled, report) {
+    const result = acceptLiveSesse(game, disabled, report);
+    if (result) updateAnalysis(game, result);
+  }
+
+  function followSesse(game, disabled) {
+    if (document.hidden || !followsSesse(game, disabled)) {
+      stopSesse();
+      return;
+    }
+    if (sesseWatch?.gameId === game.id) {
+      if (sesseWatch.report) showSesse(game, disabled, sesseWatch.report);
+      return;
+    }
+    stopSesse();
+    const controller = new AbortController();
+    const watch = { controller, gameId: game.id, report: null };
+    sesseWatch = watch;
+    (async () => {
+      for await (const report of liveSesse(game, controller.signal)) {
+        if (sesseWatch !== watch) return;
+        watch.report = report;
+        const current = selected();
+        const preferences = disabledSources();
+        if (current?.id === game.id && followsSesse(current, preferences)) showSesse(current, preferences, report);
+      }
+    })().catch(() => {});
+  }
+
   function queueAnalysis(game, { delay = 600, fallback = false } = {}) {
-    clearAnalysis();
+    cancelEvaluation();
     if (document.hidden) return;
     const wait = Math.max(delay, analysisDelay());
     analysisTimer = setTimeout(async () => {
@@ -299,16 +428,15 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
         if (error.status === 429) {
           updateAnalysis(game, { state: "cloud_paused", lines: [], provider, message: `${provider} asked for a pause. ${waitText(error.retryAt)}` });
           queueAnalysis(game, { delay: error.retryAt - Date.now(), fallback });
-        } else {
+        } else if (!selected()?.lines?.length || fallback) {
           updateAnalysis(game, { state: fallback ? "cloud_missing" : "cloud_retry", lines: [], message: `${provider} didn't respond.` });
         }
       }
     }, Math.min(wait, 2_147_483_647));
   }
 
-  // `renew` checks the same position again once its cached remote analysis expires.
-  function choose(game, fromClick = false, force = false, renew = false) {
-    if (fromClick && !source.game) {
+  function choose(game, fromClick = false, force = false) {
+    if (fromClick && source?.round) {
       source.board = game.id;
       const path = route({ tour: source.tour, round: source.round.id, board: publicId(game.id) });
       history.replaceState(null, "", path);
@@ -317,13 +445,13 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     const viewed = selected();
     if (viewed?.id !== game.id || analysisKey(viewed) !== analysisKey(game)) return;
     game = viewed;
-    const key = [game.id, analysisKey(game), game.published_analysis, game.public_game ? game.result : ""].join(" ");
+    const key = [game.id, analysisKey(game), game.published_analysis, game.result].join(" ");
     const disabled = disabledSources();
     const cached = cachedAnalysis(game, disabled);
-    const repeat = key === selectedKey && !(renew && !cached);
-    if (!force && repeat) return;
+    if (!force && key === selectedKey) return;
     selectedKey = key;
-    clearAnalysis();
+    cancelEvaluation();
+    if (!followsSesse(game, disabled)) stopSesse();
     if (game.published_analysis) {
       if (!disabled.includes("tablebase") && !game.terminal && mayHaveTablebase(game) && !game.exact_analysis) {
         if (cached) updateAnalysis(game, cached);
@@ -345,6 +473,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
       if (!game.lines?.length) updateAnalysis(game, { state: "cloud_waiting", lines: [] });
       queueAnalysis(game);
     }
+    followSesse(game, disabled);
   }
 
   $("cloud-action").addEventListener("click", () => {
@@ -359,14 +488,18 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       clearTimeout(refreshTimer);
+      if (roundStream) {
+        stopRoundStream();
+        refreshAt = Date.now();
+      }
       clearAnalysis();
     } else {
       if (source && refreshAt) scheduleRefresh(Math.max(0, refreshAt - Date.now()));
       const game = selected();
       if (game?.published_analysis) choose(game, false, true);
-      else if (game?.analysis_state === "cloud_waiting" || game?.analysis_state === "cloud_paused") {
+      else if (game?.provider === "Stockfish Online" && ["cloud_waiting", "cloud_paused"].includes(game.analysis_state)) {
         queueAnalysis(game, { fallback: game.provider === "Stockfish Online" });
-      }
+      } else if (game) choose(game, false, true);
     }
   });
 
@@ -397,7 +530,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
           setStatus("offline", "No rounds published yet");
           return;
         }
-        source = { tour: tour.id, round, board: publicId(params.get("board")), finished: Boolean(round.finished) };
+        source = { tour: tour.id, round, board: publicId(params.get("board")) };
       }
       await refresh();
       if (selected()) announce(`Opened ${$("event-name").textContent}.`);

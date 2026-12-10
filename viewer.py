@@ -57,25 +57,45 @@ class Viewer:
 async def publish_updates(viewer, url, token):
     delay = 2
     async with aiohttp.ClientSession(
-        headers={"Authorization": f"Bearer {token}"}, timeout=aiohttp.ClientTimeout(total=10),
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=aiohttp.ClientTimeout(total=10, sock_connect=5, sock_read=8),
     ) as client:
+        loop = asyncio.get_running_loop()
         while True:
             changed = viewer.changed
             snapshot = {"status": viewer.status, "engine": viewer.engine_limits, "games": list(viewer.games.values())}
+            started = loop.time()
             try:
                 async with client.post(url, json=snapshot, allow_redirects=False) as response:
+                    elapsed = loop.time() - started
+                    ray = response.headers.get("CF-Ray")
+                    edge = f", Cloudflare ray {ray}" if ray else ""
                     if response.status != 204:
-                        raise ValueError(f"HTTP {response.status}")
+                        raise ValueError(f"HTTP {response.status}{edge}")
+                    if elapsed >= 5:
+                        timing = response.headers.get("Server-Timing")
+                        detail = f", {timing}" if timing else ""
+                        print(f"Hosted viewer update took {elapsed:.1f}s{edge}{detail}", file=sys.stderr, flush=True)
             except (aiohttp.ClientError, TimeoutError, ValueError) as error:
-                print(f"Hosted viewer update failed: {error or 'request timed out'}", file=sys.stderr, flush=True)
+                if isinstance(error, aiohttp.ConnectionTimeoutError):
+                    reason = "connection timed out"
+                elif isinstance(error, aiohttp.SocketTimeoutError):
+                    reason = "timed out waiting for a response"
+                elif isinstance(error, TimeoutError):
+                    reason = "request exceeded its total timeout"
+                else:
+                    reason = str(error) or type(error).__name__
+                elapsed = loop.time() - started
+                print(f"Hosted viewer update failed after {elapsed:.1f}s: {reason}; retrying in {delay}s",
+                      file=sys.stderr, flush=True)
                 await asyncio.sleep(delay)
-                delay = min(delay * 2, 60)
+                delay = min(delay * 2, 15)
                 continue
             delay = 2
             # Coalesce fast depth updates and send a heartbeat while the board is unchanged.
             await asyncio.sleep(2)
             with suppress(TimeoutError):
-                await asyncio.wait_for(changed.wait(), timeout=23)
+                await asyncio.wait_for(changed.wait(), timeout=8)
 
 
 @asynccontextmanager

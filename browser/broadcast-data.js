@@ -6,6 +6,7 @@ import { makeSan, makeSanVariation, parseSan } from "chessops/san";
 import { SquareSet } from "chessops/squareSet";
 import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
 import { setupPosition } from "chessops/variant";
+import { connectRelay } from "../web/assets/relay.js";
 
 const LICHESS = "https://lichess.org";
 const STOCKFISH_ONLINE = "https://stockfish.online";
@@ -14,9 +15,8 @@ const MIN_RETRY = 60_000;
 // Stockfish Online accepts depths below 16.
 const ONLINE_DEPTH = 15;
 const ANALYSIS_INTERVAL = 12_000;
-// Remote searches of the live position keep deepening, so check them again.
-const LIVE_TTL = 30_000;
 const ALTERNATIVE_PLIES = 10;
+const ROUND_PGN_OPTIONS = "clocks=true&comments=false";
 const ID = /^[A-Za-z0-9]{8}$/;
 
 export function publicId(value) {
@@ -69,23 +69,9 @@ class Provider {
       signal?.throwIfAborted();
       const cached = this.cache.get(path);
       if (cached?.until > Date.now()) return cached.value;
-      if (this.retryAt > Date.now()) throw this.limited();
 
       const timeout = AbortSignal.timeout(12_000);
-      const response = await fetch(this.origin + path, {
-        credentials: "omit",
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      });
-      if (response.status === 429) {
-        this.retryAt = Date.now() + retryDelay(response.headers.get("Retry-After"));
-        globalThis.sessionStorage?.setItem(`flagfall.retry.${this.origin}`, String(this.retryAt));
-        await response.body?.cancel();
-        throw this.limited();
-      }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-      }
+      const response = await this.open(path, signal ? AbortSignal.any([signal, timeout]) : timeout);
       const value = await response[read]();
       if (ttl) this.cache.set(path, { value, until: Date.now() + ttl });
       return value;
@@ -97,6 +83,17 @@ class Provider {
       task.then(clear, clear);
     }
     return task;
+  }
+
+  async open(path, signal) {
+    if (this.retryAt > Date.now()) throw this.limited();
+    const response = await fetch(this.origin + path, { credentials: "omit", signal });
+    if (response.ok) return response;
+    await response.body?.cancel();
+    if (response.status !== 429) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
+    this.retryAt = Date.now() + retryDelay(response.headers.get("Retry-After"));
+    globalThis.sessionStorage?.setItem(`flagfall.retry.${this.origin}`, String(this.retryAt));
+    throw this.limited();
   }
 
   limited() {
@@ -200,8 +197,38 @@ export function parseGames(pgn, gameId, urlIds = false) {
 }
 
 export async function getRoundGames(id, signal, { urlIds = false } = {}) {
-  const pgn = await lichess.request(`/api/broadcast/round/${id}.pgn?clocks=true&comments=false`, { read: "text", signal });
+  const pgn = await lichess.request(`/api/broadcast/round/${id}.pgn?${ROUND_PGN_OPTIONS}`, { read: "text", signal });
   return parseGames(pgn, undefined, urlIds);
+}
+
+export async function* streamRoundGames(id, controller, { urlIds = false } = {}) {
+  // Lichess sends full PGNs separated by two blank lines and a space every minute when idle.
+  let timer = setTimeout(() => controller.abort(new Error("Lichess stream did not open")), 12_000);
+  const resetIdleTimeout = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error("Lichess stream went quiet")), 75_000);
+  };
+  try {
+    const response = await lichess.open(`/api/stream/broadcast/round/${id}.pgn?${ROUND_PGN_OPTIONS}`, controller.signal);
+    resetIdleTimeout();
+    let buffer = "";
+    const text = response.body.pipeThrough(new TextDecoderStream());
+    for await (const chunk of text) {
+      resetIdleTimeout();
+      buffer += chunk;
+      let end;
+      while ((end = buffer.indexOf("\n\n\n")) !== -1) {
+        if (end > 1024 * 1024) throw new Error("Live PGN frame exceeded 1 MiB");
+        const pgn = buffer.slice(0, end).trim();
+        buffer = buffer.slice(end + 3);
+        if (pgn) yield parseGames(pgn, undefined, urlIds);
+      }
+      buffer = buffer.trimStart();
+      if (buffer.length > 1024 * 1024) throw new Error("Live PGN frame exceeded 1 MiB");
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function getPublicGame(id, signal) {
@@ -397,6 +424,88 @@ async function sesseAnalysis(pos, game, signal) {
   return live.length || lines.length ? lines : null;
 }
 
+export function followsSesse(game, disabled) {
+  return game.result === "*" && !game.terminal && !game.reviewing && !game.public_game && !game.published_analysis &&
+    !disabled.includes("sesse") && ["standard", "chess960"].includes(game.variant);
+}
+
+async function* sesseSocket(query, signal) {
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 12_000);
+  const connected = AbortSignal.any([signal, controller.signal]);
+  const reports = [];
+  let wake;
+  let retryAt;
+  const notify = () => wake?.();
+  connected.addEventListener("abort", notify, { once: true });
+  try {
+    connectRelay(`/sesse/live${query}`, {
+      signal: connected, reconnect: false,
+      onOpen() { clearTimeout(deadline); },
+      onMessage(update) {
+        if (update.report) reports.push(update.report);
+        if (Number.isFinite(update.retryAt)) retryAt = update.retryAt;
+        notify();
+      },
+      onClose() { controller.abort(); },
+    });
+    while (!connected.aborted) {
+      if (reports.length) yield reports.shift();
+      else await new Promise((resolve) => { wake = resolve; });
+    }
+    signal.throwIfAborted();
+    throw Object.assign(new Error("Sesse relay closed"), { retryAt });
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+  }
+}
+
+export async function* liveSesse(game, signal) {
+  let board;
+  while (!signal.aborted) {
+    const query = board ? `?${new URLSearchParams({ board })}` : "";
+    try {
+      for await (const report of sesseSocket(query, signal)) {
+        const other = !board && !sameSesseGame(report, game) && report.boards.find((entry) => samePlayers(entry, game));
+        if (other) {
+          board = other.path;
+          break;
+        }
+        yield report;
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!error.retryAt) {
+        const report = await sesseLookup(`/sesse${query}`, 15_000, signal);
+        if (report) yield report;
+        else board = undefined;
+      }
+      const wait = Math.max(30_000, (error.retryAt ?? 0) - Date.now());
+      await new Promise((resolve) => {
+        const stop = () => { clearTimeout(timer); resolve(); };
+        const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, Math.min(wait, 2_147_483_647));
+        if (signal.aborted) stop();
+        else signal.addEventListener("abort", stop, { once: true });
+      });
+    }
+  }
+}
+
+export function acceptLiveSesse(game, disabled, report) {
+  if (!sameSesseGame(report, game) || report.moves.length !== game.moves.length) return;
+  const pos = parseFen(game.fen).chain((setup) => setupPosition(lichessRules(game.variant), setup)).unwrap();
+  const key = analysisCacheKey(game, disabled);
+  const line = sesseLine(pos, game, report);
+  if (!line || (liveReports.get(key)?.best.depth ?? -1) >= (line.best.depth ?? 0)) return;
+  liveReports.set(key, line);
+  const previous = analyses.get(key);
+  const found = [...(previous?.found ?? []).filter((entry) => entry !== previous?.live), line];
+  const result = { state: "cloud_complete", ...combine(found, previous?.preferred) };
+  if (previous) analyses.set(key, { ...result, found, preferred: previous.preferred, live: line });
+  return result;
+}
+
 async function cloudAnalysis(pos, game, multiPv, signal) {
   const query = new URLSearchParams({ fen: game.fen, multiPv, variant: game.variant });
   let data;
@@ -484,6 +593,7 @@ function combine(found, preferred) {
 }
 
 const analyses = new Map();
+const liveReports = new Map();
 let nextAnalysis = 0;
 
 export function analysisKey(game) {
@@ -498,8 +608,7 @@ function analysisCacheKey(game, disabled) {
 
 export function cachedAnalysis(game, disabled = []) {
   if (game.published_analysis && disabled.includes("tablebase")) return undefined;
-  const cached = analyses.get(analysisCacheKey(game, disabled));
-  return cached && !(cached.until <= Date.now()) ? cached : undefined;
+  return analyses.get(analysisCacheKey(game, disabled));
 }
 
 export function analysisDelay() {
@@ -523,7 +632,10 @@ export async function evaluate(game, signal, { fallback = false, championship = 
   }
   const useCloud = !fallback && !disabled.includes("cloud");
   const useOnline = !disabled.includes("online");
-  const coverage = !fallback && !disabled.includes("sesse") ? sesseAnalysis(pos, game, signal) : null;
+  const key = analysisCacheKey(game, disabled);
+  const initialLive = liveReports.get(key);
+  const coverage = !fallback && !disabled.includes("sesse") ?
+    (initialLive ? [initialLive] : sesseAnalysis(pos, game, signal)) : null;
   const sources = [];
   if (fallback && useOnline) sources.push(onlineAnalysis(pos, game, signal));
   if (!fallback && !disabled.includes("tablebase")) sources.push(tablebaseAnalysis(pos, game, signal).then((exact) => {
@@ -542,7 +654,8 @@ export async function evaluate(game, signal, { fallback = false, championship = 
   const preferred = game.prefer_local ? native : null;
   if (native) found.push(native);
   const failures = settled.filter((entry) => entry.status === "rejected").map((entry) => entry.reason);
-  if (useOnline && deep && !preferred && !found.some((entry) => entry.exact || entry.best.depth >= ONLINE_DEPTH)) {
+  const sufficient = (entry) => entry?.exact || entry?.best.depth >= ONLINE_DEPTH;
+  if (useOnline && deep && !preferred && !sufficient(liveReports.get(key)) && !found.some(sufficient)) {
     try {
       const online = await onlineAnalysis(pos, game, signal);
       if (online) found.push(online);
@@ -551,13 +664,13 @@ export async function evaluate(game, signal, { fallback = false, championship = 
       failures.push(error);
     }
   }
+  const live = liveReports.get(key);
+  if (live && !found.includes(live)) found.push(live);
   const combined = combine(found, preferred);
   if (!combined && failures.length) throw failures.find((error) => error.status === 429) ?? failures[0];
   if (fallback && !combined) throw new Error("No Stockfish Online evaluation");
 
   const result = combined ? { state: "cloud_complete", ...combined } : { state: "cloud_missing", lines: [] };
-  // A deep check of the live position is repeated, since the sources keep searching.
-  if (deep && !game.reviewing) result.until = Date.now() + LIVE_TTL;
-  analyses.set(analysisCacheKey(game, disabled), result);
+  analyses.set(key, { ...result, found, preferred, live });
   return result;
 }
