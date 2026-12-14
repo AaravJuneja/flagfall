@@ -4,46 +4,22 @@
 
 Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your computer, or browse other public Lichess broadcasts and games with free cloud analysis. [Watch live games](https://chess.squeakyfiddlepro.me/) or [analyse your own positions](https://chess.squeakyfiddlepro.me/analysis/).
 
-Both pages work without installing anything. Install `chess` to connect your own Stockfish, save native search checkpoints, or analyse PGNs offline.
+Both pages work without installing anything. [Run the CLI from a checkout](#run-from-a-checkout) to connect your own Stockfish, save native search checkpoints, or analyse PGNs offline.
 
 ## Setup
 
-Use the standalone download for the simplest setup and one-command updates. Use a checkout if you run frequent short commands, want to choose your Python version, or need a platform without a Flagfall executable. Both use the same native Stockfish build on the same machine. See [CLI benchmarks](#cli-benchmarks).
-
-### Download `chess`
-
-Download the executable for your system. The [latest GitHub release](https://github.com/AaravJuneja/flagfall/releases/latest) is named after its pinned Stockfish build.
-
-| System | Executable |
-|---|---|
-| Linux x86-64 with glibc 2.35 or newer | [`chess-linux-x64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-linux-x64) |
-| Apple Silicon macOS | [`chess-macos-arm64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-macos-arm64) |
-| Windows x86-64 | [`chess.exe`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess.exe) |
-
-Compare the executable's SHA-256 with [`SHA256SUMS`](https://github.com/AaravJuneja/flagfall/releases/latest/download/SHA256SUMS). On Linux and macOS, rename the download to `chess` and run `chmod +x chess`. Move it into a directory on your `PATH`; on Windows, keep the name `chess.exe`. If macOS blocks the first launch of the unnotarized build, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445).
-
-The executable includes the local viewer and needs no checkout, Python, uv, or Bun.
-
-```sh
-chess install-engine
-chess --serve
-chess --pgn match.pgn
-```
-
-The binary installs Stockfish under `$XDG_DATA_HOME/flagfall` (default `~/.local/share/flagfall`) on Linux, `~/Library/Application Support/Flagfall` on macOS, or `%LOCALAPPDATA%\Flagfall` on Windows. It checks there before searching `PATH`; use `--engine` to choose another build. The CLI options below are the same for `chess` and the checkout command `uv run --locked python chess_live.py`.
-
-### Update an installed binary
-
-Run `chess update` for subsequent releases. It verifies the download against the release checksum, replaces the executable, and installs the new release's pinned engine. Stop running Flagfall sessions first and keep `chess` in a directory you can write to. On Windows, let the replacement finish in the terminal before starting another session. The update keeps your settings and existing checkpoints. The new engine starts its own checkpoints.
+Running from a checkout is the recommended setup. In the [matched Linux benchmarks](#cli-benchmarks), the checkout cut `--help` startup time by about 40% and short PGN analysis time by 15% compared with the standalone executable. It also lets you pick up Flagfall fixes as soon as they land on `main`.
 
 ### Run from a checkout
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. For a new checkout, [Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html) is the current stable series. Add `--python 3.15` to `uv sync` and `uv run` to select it explicitly. Run these commands from the checkout in a Linux or macOS terminal or in Windows PowerShell:
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. For a new checkout, [Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html) is the current stable series. Add `--python 3.15` to `uv sync` and `uv run` to select it explicitly. Run these commands in a Linux or macOS terminal or in Windows PowerShell:
 
 ```sh
+git clone https://github.com/AaravJuneja/flagfall.git
+cd flagfall
 uv sync --locked
 uv run --locked python scripts/install-stockfish.py
-uv run --locked python chess_live.py --serve
+uv run --locked python chess_live.py
 ```
 
 The installer checks the SHA-256 of the [official Stockfish archive](https://stockfishchess.org/download/) and verifies the UCI handshake before replacing an existing engine. Use a native build of Python for your machine.
@@ -56,7 +32,7 @@ The installer checks the SHA-256 of the [official Stockfish archive](https://sto
 
 Use `--engine` to select a specific executable, for example `--engine "C:\Chess Engines\stockfish.exe"` in PowerShell. Without it, Flagfall looks for the pinned install in `.engine/` and then searches `PATH` for `stockfish` (or `stockfish.exe` on Windows). You can skip the installer if Stockfish is already on `PATH`, for example after `brew install stockfish` on macOS. On Alpine Linux, use your distro's Stockfish package or a custom build. If `uv` is unavailable, you can run `scripts/install-stockfish.py` directly with Python 3.11 or newer to install the engine.
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) for the board, clocks, moves, and analysis. Use `--port` to pick another port, or omit `--serve` for terminal output only. The viewer listens on your machine and can run alongside the terminal.
+Add `--serve` to view the board, clocks, moves, and analysis at [http://127.0.0.1:8765](http://127.0.0.1:8765) alongside the terminal output. Use `--port` to pick another port.
 
 For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
 
@@ -76,6 +52,26 @@ function chess {
     uv run --locked --project $repo python "$repo/chess_live.py" @args
 }
 ```
+
+### Download `chess`
+
+Use the standalone executable as a fallback if you need to run without a checkout, Python, or uv. It includes the local viewer and unpacks on every launch. The [GitHub releases](https://github.com/AaravJuneja/flagfall/releases/latest) follow Stockfish pin updates, so downloads can lag behind Flagfall fixes on `main`.
+
+| System | Executable |
+|---|---|
+| Linux x86-64 with glibc 2.35 or newer | [`chess-linux-x64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-linux-x64) |
+| Apple Silicon macOS | [`chess-macos-arm64`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess-macos-arm64) |
+| Windows x86-64 | [`chess.exe`](https://github.com/AaravJuneja/flagfall/releases/latest/download/chess.exe) |
+
+Compare the executable's SHA-256 with [`SHA256SUMS`](https://github.com/AaravJuneja/flagfall/releases/latest/download/SHA256SUMS). On Linux and macOS, rename the download to `chess` and run `chmod +x chess`. Move it into a directory on your `PATH`; on Windows, keep the name `chess.exe`. If macOS blocks the first launch of the unnotarized build, see [Apple's Open Anyway instructions](https://support.apple.com/en-us/102445).
+
+Run `chess install-engine`, then use `chess` in place of `uv run --locked python chess_live.py` in the examples below.
+
+The executable installs Stockfish under `$XDG_DATA_HOME/flagfall` (default `~/.local/share/flagfall`) on Linux, `~/Library/Application Support/Flagfall` on macOS, or `%LOCALAPPDATA%\Flagfall` on Windows. It checks there before searching `PATH`; use `--engine` to choose another build.
+
+#### Update an installed binary
+
+Run `chess update` for subsequent releases. It verifies the download against the release checksum, replaces the executable, and installs the new release's pinned engine. Stop running Flagfall sessions first and keep `chess` in a directory you can write to. On Windows, let the replacement finish in the terminal before starting another session. The update keeps your settings and existing checkpoints. The new engine starts its own checkpoints.
 
 ## Following a feed
 
@@ -259,8 +255,8 @@ December 2026 Linux x86-64 measurements on a Ryzen 5 4600H. The table shows medi
 
 | Launch method | `--help` | Short PGN analysis |
 |---|---:|---:|
-| Standalone executable | 448 ms | 1,188 ms |
 | Checkout, across tested Python versions and launch methods | 261 to 317 ms | 992 to 1,031 ms |
+| Standalone executable | 448 ms | 1,188 ms |
 
 On the same Python version, the checkout cut wall time by about 40% for `--help` and 15% for short PGN analysis. The [single-file executable unpacks at startup](https://pyinstaller.org/en/stable/advanced-topics.html#the-bootstrap-process-in-detail). Both installs hand the search to the same native Stockfish process, so the checkout's main performance advantage is shorter startup.
 
