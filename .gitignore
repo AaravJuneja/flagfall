@@ -12,3 +12,4 @@ build/
 node_modules/
 web/assets/broadcast-data.js
 web/assets/analysis.js
+.cloudflare/

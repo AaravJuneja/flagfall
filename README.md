@@ -182,12 +182,12 @@ The public publisher also shares its configured engine threads and hash size wit
 
 ### Cloudflare Workers
 
-Needs [Bun](https://bun.sh), a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `wrangler.toml` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo. Wrangler builds the browser bundle before each deploy.
+Needs [Bun](https://bun.sh), a Cloudflare zone, and [Workers Free](https://developers.cloudflare.com/workers/platform/pricing/). Set your hostname in `cloudflare.config.ts` and put a randomly generated token in the `PUBLISH_TOKEN` field of a JSON file outside the repo. Wrangler builds the browser bundle before each deploy.
 
 On Linux or macOS, the token command uses `jq`:
 
 ```sh
-bunx wrangler@4.172.1 deploy --secrets-file /path/to/worker-secrets.json
+bun run deploy --secrets-file /path/to/worker-secrets.json
 export FLAGFALL_PUBLISH_TOKEN="$(jq -er .PUBLISH_TOKEN /path/to/worker-secrets.json)"
 uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ```
@@ -196,7 +196,7 @@ In PowerShell:
 
 ```powershell
 $secrets = 'C:\path\to\worker-secrets.json'
-bunx wrangler@4.172.1 deploy --secrets-file $secrets
+bun run deploy --secrets-file $secrets
 $env:FLAGFALL_PUBLISH_TOKEN = (Get-Content -Raw $secrets | ConvertFrom-Json).PUBLISH_TOKEN
 uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 ```
