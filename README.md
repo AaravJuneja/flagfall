@@ -95,6 +95,8 @@ uv run --locked python chess_live.py --pgn match.pgn
 
 If the Lichess broadcast is unavailable, download the [championship PGN from The Week in Chess](https://theweekinchess.com/assets/files/pgn/wch26.pgn) and open it with `--pgn`, adding `--serve` for the board. This opens a saved copy of the games. Flagfall keeps following Lichess when you run it without `--pgn`.
 
+For a Chess960 example, see the [Astra vs. Fable pilot](https://github.com/AaravJuneja/chess960-pilot). It includes six downloadable PGNs, the exact player prompts, and a [replay gallery](https://aaravjuneja.github.io/chess960-pilot/) with Stockfish evaluations for every position.
+
 ## Analysis
 
 ### Your own positions
