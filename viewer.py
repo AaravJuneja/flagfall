@@ -117,12 +117,17 @@ async def analysis_page(_request):
     return web.FileResponse(WEB_ROOT / "analysis" / "index.html")
 
 
+async def analysis_offline(_request):
+    return web.FileResponse(WEB_ROOT / "offline-analysis.js")
+
+
 @asynccontextmanager
 async def serve(viewer, port):
     app = web.Application()
     app.router.add_get("/", index)
     app.router.add_get("/analysis", analysis_page)
     app.router.add_get("/analysis/", analysis_page)
+    app.router.add_get("/offline-analysis.js", analysis_offline)
     app.router.add_get("/events", viewer.events)
     app.router.add_static("/assets/", WEB_ROOT / "assets")
     runner = web.AppRunner(app, handler_cancellation=True, shutdown_timeout=1)

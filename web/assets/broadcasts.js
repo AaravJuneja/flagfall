@@ -1,13 +1,16 @@
 import {
-  acceptLiveSesse, analysisDelay, analysisKey, cachedAnalysis, directory, evaluate, followsSesse, getPublicGame,
-  getRoundGames, getRoundInfo, getTour, liveSesse, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame, streamRoundGames,
+  acceptLiveSesse, analysisDelay, analysisKey, broadcastPlayers, cachedAnalysis, directory, evaluate, followsSesse, getPublicGame,
+  getRoundGames, getRoundInfo, getTour, liveSesse, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame, streamRoundGames, tvChannels,
 } from "./broadcast-data.js";
+import { downloadCalendar } from "./study-transfer.js";
 
 const CHAMPIONSHIP = "qfkdt8mn";
 const REFRESH = 30_000;
 const ROUND_REFRESH = 10_000;
 const METADATA_REFRESH = 60_000;
 const $ = (id) => document.getElementById(id);
+const CHAMPIONSHIP_URL = `https://lichess.org/broadcast/fide-world-chess-championship-2026/${CHAMPIONSHIP}`;
+const watchlistKey = "flagfall.watchlist";
 
 function route({ tour, round, board, game }) {
   const params = new URLSearchParams();
@@ -42,6 +45,109 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   let analysis;
   let sesseWatch;
   let selectedKey;
+  let watchlist = [];
+  try { watchlist = JSON.parse(localStorage.getItem(watchlistKey)) ?? []; } catch {}
+
+  function listing() {
+    return source?.game ? { href: route({ game: source.game }), name: `Game ${source.game}` } :
+      source?.round ? { href: route({ tour: source.tour ?? CHAMPIONSHIP, round: source.round.id, board: source.board }),
+        name: [source.tourName, source.round.name].filter(Boolean).join(": ") } : null;
+  }
+
+  function renderWatchlist() {
+    const entry = listing();
+    $("watchlist-toggle").disabled = !entry;
+    $("watchlist-toggle").textContent = watchlist.some(({ href }) => href === entry?.href) ? "Remove from watchlist" : "Save current game or round";
+    const links = document.createDocumentFragment();
+    for (const { href, name } of watchlist) {
+      if (href?.startsWith("/?")) links.append(el("a", { class: "event-row", href }, el("span", { text: name })));
+    }
+    $("watchlist-results").replaceChildren(links);
+  }
+
+  $("watchlist-toggle").addEventListener("click", () => {
+    const entry = listing();
+    if (!entry) return;
+    const saved = watchlist.some(({ href }) => href === entry.href);
+    const next = saved ? watchlist.filter(({ href }) => href !== entry.href) : [...watchlist, entry];
+    try {
+      localStorage.setItem(watchlistKey, JSON.stringify(next));
+      watchlist = next;
+      renderWatchlist();
+      $("watchlist-status").textContent = saved ? "Removed from this device's watchlist." : "Saved to this device's watchlist.";
+    } catch {
+      $("watchlist-status").textContent = "This browser couldn't save the watchlist.";
+    }
+  });
+
+  let tvRequest;
+  const tv = $("event-tv").closest("details");
+  const standings = $("event-standings").closest("details");
+  tv.addEventListener("toggle", async () => {
+    tvRequest?.abort();
+    if (!tv.open) return;
+    tvRequest = new AbortController();
+    const { signal } = tvRequest;
+    $("tv-results").textContent = "Loading games from Lichess TV…";
+    try {
+      const channels = await tvChannels(signal);
+      if (!dialog.open || signal.aborted) return;
+      const rows = Object.entries(channels).flatMap(([channel, game]) => !publicId(game.gameId) ? [] :
+        [el("a", { class: "event-row", href: route({ game: game.gameId }) }, el("span", { text: game.user?.name ?? channel }),
+          el("span", { text: channel.replace(/([A-Z])/g, " $1").replace(/^./, (letter) => letter.toUpperCase()) }))]);
+      $("tv-results").replaceChildren(...rows);
+      if (!rows.length) $("tv-results").textContent = "No TV games are available right now.";
+    } catch {
+      if (!signal.aborted) $("tv-results").textContent = "Couldn't load Lichess TV. Try again later.";
+    }
+  });
+
+  standings.addEventListener("toggle", async () => {
+    const results = $("standings-results");
+    if (!standings.open || results.getAttribute("aria-busy") === "true") return;
+    const id = source?.tour ?? (source?.mirror ? CHAMPIONSHIP : null);
+    if (!publicId(id)) return;
+    results.setAttribute("aria-busy", "true");
+    results.textContent = "Loading broadcast standings…";
+    try {
+      const players = await broadcastPlayers(id);
+      const fragment = document.createDocumentFragment();
+      for (const player of players) {
+        const name = [player.rank && `${player.rank}.`, player.title, player.name].filter(Boolean).join(" ");
+        const result = Number.isFinite(player.score) ? `${player.score}${Number.isFinite(player.played) ? ` / ${player.played}` : ""}` : player.team ?? "";
+        fragment.append(el("p", { class: "event-row" }, el("span", { text: name }), el("span", { text: result })));
+      }
+      results.replaceChildren(fragment);
+      if (!players.length) results.textContent = "No standings or player list were published for this broadcast.";
+    } catch {
+      results.textContent = "Couldn't load the published standings.";
+    } finally {
+      results.removeAttribute("aria-busy");
+    }
+  });
+
+  dialog.addEventListener("close", () => {
+    tv.open = standings.open = false;
+    tvRequest?.abort();
+    $("tv-results").replaceChildren();
+  });
+
+  function showSourceLink(href) {
+    const link = $("broadcast-source");
+    link.hidden = !href;
+    if (href) link.href = href;
+  }
+
+  function lichessRoundLink(round) {
+    return `https://lichess.org/broadcast/-/-/${round.id}`;
+  }
+
+  $("round-calendar").addEventListener("click", () => {
+    const round = source?.round;
+    if (!round || !Number.isFinite(round.startsAt)) return;
+    downloadCalendar({ id: round.id, startsAt: round.startsAt, title: `${source.tourName ?? "Lichess broadcast"}: ${round.name}`,
+      url: lichessRoundLink(round) });
+  });
 
   function eventGroup(title) {
     if (!groups.has(title)) {
@@ -105,7 +211,9 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
 
   function openDialog() {
     dialog.showModal();
-    (dialog.querySelector('[aria-current="page"]') ?? $("championship-link")).focus();
+    dialog.scrollTop = 0;
+    renderWatchlist();
+    standings.hidden = !source?.tour && !source?.mirror;
     if (nextPage === 1) showEvents();
   }
 
@@ -119,6 +227,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     if (!target) {
       message.textContent = "Paste a Lichess broadcast or game link, or an 8-character ID.";
       input.setAttribute("aria-invalid", "true");
+      input.focus();
       return;
     }
     if (!target.id) {
@@ -221,9 +330,12 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
       stopRoundStream();
       current.games = new Map();
       current.streamRetryAt = 0;
+      current.streamDenied = false;
       current.final = false;
     }
     current.round = round;
+    showSourceLink(lichessRoundLink(round));
+    $("round-calendar").hidden = !Number.isFinite(round.startsAt);
     if (round.finished) stopRoundStream();
     if (!round.finished && (!round.startsAt || round.startsAt <= Date.now() || round.ongoing)) {
       if (roundStream) return METADATA_REFRESH;
@@ -232,12 +344,14 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
         const stream = { controller };
         roundStream = stream;
         const seen = new Set();
-        setStatus("connected", "Following the live Lichess stream.");
+        setStatus(current.games?.size ? "reconnecting" : "connecting", "Opening the Lichess broadcast stream.");
         (async () => {
           let error;
           try {
             for await (const games of streamRoundGames(round.id, controller, { urlIds: current.mirror })) {
               if (roundStream !== stream || source !== current) return;
+              current.streamDenied = false;
+              setStatus("connected", "Following the live Lichess stream.");
               showRoundGames(current, games, { seen });
             }
           } catch (cause) {
@@ -245,28 +359,35 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
           }
           if (roundStream !== stream || source !== current) return;
           stopRoundStream();
-          current.streamRetryAt = Math.max(Date.now() + METADATA_REFRESH, error?.retryAt ?? 0);
-          setStatus("reconnecting", error?.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` :
-            "Lichess stream interrupted. Checking for moves.");
-          scheduleRefresh(error?.retryAt ? error.retryAt - Date.now() : 0);
+          const denied = error?.status === 401 || error?.status === 403;
+          const deniedAgain = denied && current.streamDenied;
+          current.streamDenied = denied;
+          current.streamRetryAt = Math.max(Date.now() + (deniedAgain ? 5 * METADATA_REFRESH : METADATA_REFRESH), error?.retryAt ?? 0);
+          current.streamMessage = error?.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` : deniedAgain ?
+            "Lichess is still refusing the stream. Open the official broadcast for live moves." : current.games?.size ?
+              "The stream stopped. Keeping the last position while reconnecting." : "Could not open the stream. Retrying shortly.";
+          setStatus("reconnecting", current.streamMessage);
+          scheduleRefresh(Math.max(METADATA_REFRESH, (error?.retryAt ?? 0) - Date.now()));
         })();
         return METADATA_REFRESH;
       }
     }
-    if (!current.final) {
+    // Round exports are for completed rounds. Reconnect the stream for live moves.
+    if (round.finished && !current.final) {
       const games = await getRoundGames(round.id, undefined, { urlIds: current.mirror });
       if (source !== current || document.hidden) return ROUND_REFRESH;
       showRoundGames(current, games, { final: round.finished });
       current.final = round.finished && games.size > 0 && [...games.values()].every((game) => game.result !== "*");
     }
-    return ROUND_REFRESH;
+    return round.finished ? ROUND_REFRESH : METADATA_REFRESH;
   }
 
   // Follow the current championship round without polling its PGN while the stream is healthy.
   async function refreshMirror(current) {
     let delay = current.round?.ongoing ? ROUND_REFRESH : REFRESH;
     try {
-      const { rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
+      const { tour, rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
+      current.tourName = tour?.name;
       const round = rounds.find((entry) => entry.ongoing) ?? rounds.find((entry) => entry.id === defaultRoundId) ??
         rounds.findLast((entry) => entry.finished) ?? rounds[0];
       const next = rounds.find((entry) => !entry.finished && !entry.ongoing && entry !== round);
@@ -274,7 +395,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
       delay = await followRound(current, round);
       if (source !== current) return;
       if (round.ongoing) {
-        if (!roundStream) setStatus("connected", "Checking Lichess for moves every 10 s.");
+        if (!roundStream) setStatus("reconnecting", current.streamMessage ?? "Waiting for the Lichess stream.");
       } else if (round.finished && !current.final) {
         delay = ROUND_REFRESH;
         setStatus("offline", "Local engine offline. Waiting for the final game update from Lichess.");
@@ -301,6 +422,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   function startMirror() {
     if (source?.mirror) return;
     source = { mirror: true, round: null };
+    showSourceLink(CHAMPIONSHIP_URL);
     refreshAt = 0;
     refresh();
   }
@@ -308,6 +430,8 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   function stopMirror() {
     if (!source?.mirror) return;
     source = null;
+    showSourceLink(null);
+    $("round-calendar").hidden = true;
     stopRoundStream();
     clearTimeout(refreshTimer);
     refreshAt = 0;
@@ -316,7 +440,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   }
 
   async function refreshRound(current) {
-    const interval = current.game ? REFRESH : ROUND_REFRESH;
+    const interval = current.game ? REFRESH : METADATA_REFRESH;
     try {
       if (current.game) {
         const games = await getPublicGame(current.game);
@@ -326,26 +450,39 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
         if (!finished) scheduleRefresh(interval);
         return;
       }
-      const { rounds } = await getTour(current.tour);
-      const round = rounds.find(({ id }) => id === current.round.id) ?? current.round;
+      current.tour ??= (await getRoundInfo(current.requestedRound)).tour.id;
+      const { tour, rounds, defaultRoundId } = await getTour(current.tour);
       if (source !== current) return;
+      current.metadataDenied = false;
+      const round = current.round ? rounds.find(({ id }) => id === current.round.id) ?? current.round :
+        setupRoundPicker(current, tour, rounds, defaultRoundId);
+      if (!round) {
+        setStatus("offline", "No rounds published yet");
+        return;
+      }
       const delay = await followRound(current, round);
       const beforeStart = !round.ongoing && round.startsAt > Date.now();
       if (current.final) setStatus("offline", "Lichess game snapshot");
       else if (beforeStart) setStatus("upcoming", `Starts ${dateTime(round.startsAt)}`);
-      else if (!roundStream) setStatus("connected", `Checking Lichess every ${interval / 1000} s`);
+      else if (!roundStream) setStatus("reconnecting", current.streamMessage ?? "Waiting for the Lichess stream.");
       if (!current.final) scheduleRefresh(beforeStart ? round.startsAt - Date.now() : delay);
     } catch (error) {
+      if (source !== current) return;
       if (roundStream) {
         scheduleRefresh(Math.max(METADATA_REFRESH, (error.retryAt ?? 0) - Date.now()));
         return;
       }
-      if (error.status === 404 || error.status === 403) {
+      if (error.status === 404 || (current.game && error.status === 403)) {
         setStatus("unavailable", "Lichess has no public game or round with that ID.");
         setContext({ emptyTitle: "Game or round unavailable" });
       } else {
-        const delay = error.retryAt ? Math.max(interval, error.retryAt - Date.now()) : interval;
-        setStatus("reconnecting", error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` : "Lichess didn't respond. Checking again shortly.");
+        const denied = error.status === 401 || error.status === 403;
+        const deniedAgain = denied && current.metadataDenied;
+        current.metadataDenied = denied;
+        const delay = Math.max(deniedAgain ? 5 * interval : interval, (error.retryAt ?? 0) - Date.now());
+        const message = error.retryAt ? `Lichess asked for a pause. ${waitText(error.retryAt)}` : deniedAgain ?
+          "Lichess is still refusing access. Try opening the official page." : "Lichess didn't respond. Checking again shortly.";
+        setStatus("reconnecting", message);
         scheduleRefresh(delay);
       }
     }
@@ -503,6 +640,20 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     }
   });
 
+  function setupRoundPicker(current, tour, rounds, defaultRoundId) {
+    current.tourName = tour.name;
+    const preferred = current.requestedRound ?? defaultRoundId;
+    const round = rounds.find(({ id }) => id === preferred) ?? rounds.find((entry) => entry.ongoing) ??
+      rounds.findLast((entry) => entry.finished) ?? rounds[0];
+    const picker = $("round-select");
+    picker.replaceChildren(...rounds.map((entry) => el("option", { value: entry.id, text: entry.name })));
+    picker.hidden = !round;
+    if (round) picker.value = round.id;
+    picker.addEventListener("change", () => location.assign(route({ tour: tour.id, round: picker.value })));
+    setContext({ name: tour.name, round: round?.name, emptyTitle: round ? "No games in this round yet" : "No rounds published yet" });
+    return round;
+  }
+
   async function openRoute() {
     const params = new URLSearchParams(location.search);
     try {
@@ -510,27 +661,14 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
         const game = publicId(params.get("game"));
         if (!game) throw Object.assign(new Error(), { status: 404 });
         source = { game };
+        showSourceLink(`https://lichess.org/${game}`);
         setContext({ name: "Lichess game", emptyTitle: "Loading game" });
       } else {
-        let tourId = publicId(params.get("broadcast"));
+        const tourId = publicId(params.get("broadcast"));
         const roundId = publicId(params.get("round"));
         if (!tourId && !roundId) throw Object.assign(new Error(), { status: 404 });
-        if (!tourId) tourId = (await getRoundInfo(roundId)).tour.id;
-        const { tour, rounds, defaultRoundId } = await getTour(tourId);
-        const preferred = roundId ?? defaultRoundId;
-        const round = rounds.find(({ id }) => id === preferred) ?? rounds.find((entry) => entry.ongoing) ??
-          rounds.findLast((entry) => entry.finished) ?? rounds[0];
-        const picker = $("round-select");
-        picker.replaceChildren(...rounds.map((entry) => el("option", { value: entry.id, text: entry.name })));
-        picker.hidden = !round;
-        if (round) picker.value = round.id;
-        picker.addEventListener("change", () => location.assign(route({ tour: tour.id, round: picker.value })));
-        setContext({ name: tour.name, round: round?.name, emptyTitle: round ? "No games in this round yet" : "No rounds published yet" });
-        if (!round) {
-          setStatus("offline", "No rounds published yet");
-          return;
-        }
-        source = { tour: tour.id, round, board: publicId(params.get("board")) };
+        showSourceLink(roundId ? lichessRoundLink({ id: roundId }) : `https://lichess.org/broadcast/-/${tourId}`);
+        source = { tour: tourId, requestedRound: roundId, board: publicId(params.get("board")) };
       }
       await refresh();
       if (selected()) announce(`Opened ${$("event-name").textContent}.`);

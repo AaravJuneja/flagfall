@@ -2,11 +2,12 @@ import { castlingSide } from "chessops/chess";
 import { lichessRules, lichessVariant } from "chessops/compat";
 import { INITIAL_FEN, makeFen, parseBoardFen, parseFen } from "chessops/fen";
 import { PgnParser, parseComment, startingPosition } from "chessops/pgn";
-import { makeSan, makeSanVariation, parseSan } from "chessops/san";
+import { parseSan } from "chessops/san";
 import { SquareSet } from "chessops/squareSet";
 import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
 import { setupPosition } from "chessops/variant";
 import { connectRelay } from "../web/assets/relay.js";
+import { ALTERNATIVE_PLIES, formatLine, scoreText, variationLine } from "./engine-lines.js";
 
 const LICHESS = "https://lichess.org";
 const STOCKFISH_ONLINE = "https://stockfish.online";
@@ -15,7 +16,6 @@ const MIN_RETRY = 60_000;
 // Stockfish Online accepts depths below 16.
 const ONLINE_DEPTH = 15;
 const ANALYSIS_INTERVAL = 12_000;
-const ALTERNATIVE_PLIES = 10;
 const ROUND_PGN_OPTIONS = "clocks=true&comments=false";
 const ID = /^[A-Za-z0-9]{8}$/;
 
@@ -102,6 +102,7 @@ class Provider {
 }
 
 const lichess = new Provider(LICHESS);
+const explorer = new Provider("https://explorer.lichess.org");
 const stockfish = new Provider(STOCKFISH_ONLINE);
 const tablebase = new Provider(TABLEBASE);
 // Flagfall's Worker relays Sesse's analysis from the same origin.
@@ -109,6 +110,14 @@ const sesse = new Provider("");
 
 export async function directory(page = 1) {
   return lichess.request(`/api/broadcast/top?page=${page}`, { ttl: 60_000 });
+}
+
+export function tvChannels(signal) {
+  return lichess.request("/api/tv/channels", { ttl: 60_000, signal });
+}
+
+export function broadcastPlayers(id, signal) {
+  return lichess.request(`/broadcast/${id}/players`, { ttl: 60_000, signal });
 }
 
 export async function getTour(id) {
@@ -236,6 +245,32 @@ export async function getPublicGame(id, signal) {
   return parseGames(pgn, id);
 }
 
+export function getDailyPuzzle() {
+  return lichess.request("/api/puzzle/daily", { ttl: 30 * 60_000 });
+}
+
+export async function publicGameHistory(user, since, until, signal) {
+  const query = new URLSearchParams({ ongoing: "false", finished: "true", clocks: "true", evals: "true", opening: "true" });
+  if (since) query.set("since", since);
+  if (until) query.set("until", until);
+  return (await lichess.open(`/api/games/user/${encodeURIComponent(user)}?${query}`, signal)).body;
+}
+
+export async function publicStudyPgn(study, chapter, signal) {
+  if (!publicId(study) || (chapter && !publicId(chapter))) throw new Error("Invalid Lichess study link");
+  return (await lichess.open(`/api/study/${study}${chapter ? `/${chapter}` : ""}.pgn?clocks=true&comments=true&variations=true`, signal)).body;
+}
+
+export function fidePlayers(query, signal) {
+  return lichess.request(`/api/fide/player?${new URLSearchParams({ q: query })}`, { ttl: 60_000, signal });
+}
+
+export function openingMoves(source, fen, signal) {
+  if (!["masters", "lichess", "broadcasts"].includes(source)) throw new Error("Unknown opening database");
+  const params = new URLSearchParams({ fen, topGames: "0" });
+  return explorer.request(`/${source}?${params}`, { ttl: 60_000, signal });
+}
+
 // Positions along a game's main line, so earlier moves can be shown and analysed.
 export function replayGame({ starting_fen: start, moves = [], variant = "standard" }) {
   const pos = parseFen(start ?? INITIAL_FEN).chain((setup) => setupPosition(lichessRules(variant), setup)).unwrap();
@@ -293,37 +328,6 @@ export function phaseStarts(plies) {
     }
   }
   return starts;
-}
-
-function scoreText(mate, cp) {
-  if (Number.isFinite(mate)) return `#${mate >= 0 ? "+" : ""}${mate}`;
-  return Number.isFinite(cp) ? `${cp >= 0 ? "+" : ""}${(cp / 100).toFixed(2)}` : null;
-}
-
-function moveUci(pos, move) {
-  const side = castlingSide(pos, move);
-  return makeUci(side ? { ...move, to: kingCastlesTo(pos.turn, side) } : move);
-}
-
-function variationLine(pos, variation, evaluation, depth) {
-  if (!variation.length || !evaluation) return null;
-  return {
-    eval: evaluation, depth, move: makeSan(pos, variation[0]), uci: moveUci(pos, variation[0]),
-    pv: makeSanVariation(pos, variation),
-  };
-}
-
-function formatLine(pos, { moves, mate, cp }, depth, moveLimit) {
-  if (typeof moves !== "string" || (!Number.isFinite(mate) && !Number.isFinite(cp))) return null;
-  const position = pos.clone();
-  const variation = [];
-  for (const uci of moves.trim().split(/\s+/, moveLimit)) {
-    const move = parseUci(uci);
-    if (!move || !position.isLegal(move)) break;
-    variation.push(move);
-    position.play(move);
-  }
-  return variationLine(pos, variation, scoreText(mate, cp), depth);
 }
 
 function sanLine(pos, sans, evaluation, depth, moveLimit) {
@@ -534,16 +538,20 @@ export function mayHaveTablebase(game) {
   return castling === "-" && board.replace(/[^a-z]/gi, "").length <= limit;
 }
 
-async function tablebaseAnalysis(pos, game, signal) {
+export async function tablebaseDetails(game, signal) {
   if (!mayHaveTablebase(game)) return null;
   const [path] = TB_VARIANTS[game.variant ?? "standard"];
-  let data;
   try {
-    data = await tablebase.request(`/${path}?${new URLSearchParams({ fen: game.fen })}`, { signal });
+    return await tablebase.request(`/${path}?${new URLSearchParams({ fen: game.fen })}`, { ttl: 60_000, signal });
   } catch (error) {
     if (error.status === 404) return null;
     throw error;
   }
+}
+
+async function tablebaseAnalysis(pos, game, signal) {
+  const data = await tablebaseDetails(game, signal);
+  if (!data) return null;
   // Ambiguous categories do not prove the result under the game's move-count rule.
   const bestOutcome = TB_OUTCOME[data.category];
   if (bestOutcome === undefined) return null;

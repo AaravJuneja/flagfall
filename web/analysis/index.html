@@ -5,8 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
     <meta name="referrer" content="no-referrer">
-    <meta name="theme-color" content="#131c18" media="(prefers-color-scheme: dark)">
-    <meta name="theme-color" content="#eef0ea" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#113d34">
     <title>Analysis | Flagfall</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -22,17 +21,26 @@
             <path d="M22 0V-81A22 22 0 0 1 44 -103H62M0 -63H50M83 0V-112M169 -36A27 27 0 1 1 115 -36A27 27 0 1 1 169 -36ZM169 -72V0M255 -36A27 27 0 1 1 201 -36A27 27 0 1 1 255 -36ZM255 -72V12A27 27 0 0 1 228 39H206M300 0V-81A22 22 0 0 1 322 -103H340M278 -63H328M405 -36A27 27 0 1 1 351 -36A27 27 0 1 1 405 -36ZM405 -72V0M437 0V-112M469 0V-112"/>
           </svg></a>
         </div>
-        <a class="quiet" href="/">Watch games</a>
+        <nav class="main-nav" aria-label="Main">
+          <a href="/">Watch</a>
+          <a href="/analysis/" aria-current="page">Analysis</a>
+        </nav>
+        <button id="open-pgn" type="button" aria-controls="study-files">Open PGN</button>
       </header>
 
       <main class="analysis-desk">
         <section aria-labelledby="analysis-title" class="analysis-stage">
           <div class="stage-head">
             <div>
-              <h1 class="game-title" id="analysis-title">Analysis board</h1>
+              <h1 class="game-title" id="analysis-title" tabindex="-1">Analysis board</h1>
               <p class="freshness" id="turn" role="status">White to move</p>
             </div>
-            <button class="quiet" id="flip" type="button" aria-pressed="false">Flip board</button>
+            <button class="quiet flip" id="flip" type="button" aria-pressed="false"><svg class="small-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></svg>Flip board</button>
+          </div>
+          <div class="practice-feedback">
+            <p id="coordinate-status" role="status"></p>
+            <p id="puzzle-status" role="status"></p>
+            <p id="opponent-status" role="status"></p>
           </div>
           <div class="board-wrap">
             <div class="evalbar" data-unknown="true" aria-hidden="true"><div class="evalbar-white" id="evalbar-white"></div></div>
@@ -40,38 +48,98 @@
               <svg id="board-annotations" class="board-annotations" viewBox="0 0 8 8" aria-hidden="true"></svg>
             </div>
           </div>
+          <div id="pockets" class="study-pocket" hidden></div>
           <p class="sr-only" id="board-desc"></p>
           <p class="sr-only" id="board-help">Use arrow keys to move between squares. Press Enter or Space to select a piece or destination.</p>
-          <div class="analysis-toolbar">
-            <div class="analysis-stepper">
-              <button class="quiet" type="button" id="first" aria-label="Starting position" title="Starting position">«</button>
-              <button class="quiet" type="button" id="prev" aria-label="Previous move" title="Previous move">‹</button>
-              <button class="quiet" type="button" id="next" aria-label="Next move" title="Next move">›</button>
-              <button class="quiet" type="button" id="last" aria-label="Latest position" title="Latest position">»</button>
+          <div class="board-tools">
+            <div class="stepper" role="group" aria-label="Replay">
+              <button class="step-first" type="button" id="first" aria-label="Starting position" title="Starting position"></button>
+              <button class="step-prev" type="button" id="prev" aria-label="Previous move" title="Previous move (←)"></button>
+              <button class="step-next" type="button" id="next" aria-label="Next move" title="Next move (→)"></button>
+              <button class="step-last" type="button" id="last" aria-label="Latest position" title="Latest position"></button>
             </div>
             <button class="quiet" type="button" id="reset">Reset board</button>
           </div>
         </section>
 
+        <nav class="panel-nav" aria-label="Analysis panels">
+          <a href="#analysis-title">Board</a>
+          <a href="#engine-title">Engine</a>
+          <a href="#moves-title">Moves</a>
+          <a href="#tools-title">Tools</a>
+        </nav>
+
         <div class="analysis-sidebar">
           <section aria-labelledby="engine-title">
             <div class="side-head">
-              <h2 id="engine-title">Stockfish</h2>
+              <h2 id="engine-title" tabindex="-1">Stockfish</h2>
               <p class="side-meta" id="engine-meta"></p>
             </div>
+            <div class="analysis-online">
+              <button class="quiet browser-engine-button" id="browser-engine" type="button" aria-controls="lines">Run engine in this browser</button>
+              <a href="https://lichess.org/analysis" target="_blank" rel="noopener">Lichess Analysis</a>
+            </div>
+            <p class="analysis-connection" id="browser-engine-status" role="status" hidden></p>
             <p id="connection" class="analysis-connection" role="status" hidden></p>
             <p class="engine-resources" id="engine-resources" hidden></p>
-            <div id="pairing" class="analysis-pairing">
-              <code>chess --analysis</code>
-              <p>Run this in your terminal, then open the private link it prints.</p>
-            </div>
             <p id="engine-message" class="lines-empty" hidden></p>
             <ol class="lines" id="lines" aria-label="Candidate lines"></ol>
+            <details class="browser-engine-settings">
+              <summary>Browser engine settings</summary>
+              <form id="browser-engine-settings" class="browser-engine-form">
+                <label>
+                  Candidate lines
+                  <input name="lines" type="number" min="1" max="256" value="3" required>
+                  <small>Recommended: 3</small>
+                </label>
+                <label>
+                  Hash (MiB)
+                  <input name="hash" type="number" min="1" max="2047" value="16" required>
+                  <small id="browser-hash-recommendation">Recommended: 16 MiB</small>
+                </label>
+                <label>
+                  Time limit (seconds)
+                  <input name="time" type="number" min="0" max="9007199254740" value="0" required>
+                  <small>Recommended: 0 (unlimited)</small>
+                </label>
+                <label>
+                  Maximum depth
+                  <input name="depth" type="number" min="0" max="246" value="0" required>
+                  <small>Recommended: 0 (unlimited)</small>
+                </label>
+                <label>
+                  Skill level
+                  <input name="skill" type="number" min="0" max="20" value="20" required>
+                  <small>Recommended: 20 (full strength)</small>
+                </label>
+                <label hidden>
+                  Target Elo
+                  <input name="elo" type="number" min="1320" max="3190" value="2000" required disabled>
+                  <small>Recommended: your playing rating.</small>
+                </label>
+                <label class="browser-engine-check"><input name="limitStrength" type="checkbox"> Limit strength by Elo <small>Recommended: off</small></label>
+                <label class="browser-engine-check"><input name="wdl" type="checkbox"> Show win, draw and loss estimates <small>Recommended: off</small></label>
+                <p>With a time or depth limit, reduced strength shows the move Stockfish would play alongside its analysis.</p>
+                <div class="browser-engine-actions">
+                  <button class="quiet browser-engine-button" type="submit">Apply settings</button>
+                  <button class="quiet" id="browser-engine-recommended" type="button">Use recommended settings</button>
+                  <button class="quiet" id="browser-engine-clear" type="button" disabled>Clear hash</button>
+                </div>
+                <p id="browser-settings-status" role="status"></p>
+              </form>
+            </details>
+            <details id="pairing" class="analysis-pairing">
+              <summary>Connect a native engine</summary>
+              <code>chess --analysis</code>
+              <p>Run this in your terminal, then open the private link it prints.</p>
+            </details>
+            <label class="study-check"><input id="study-offline" type="checkbox" aria-describedby="offline-help"> Keep this game offline</label>
+            <p class="study-help" id="offline-help">Blocks position lookups and native pairing. The browser engine still works.</p>
           </section>
 
           <section aria-labelledby="moves-title">
             <div class="side-head">
-              <h2 id="moves-title">Moves</h2>
+              <h2 id="moves-title" tabindex="-1">Moves</h2>
               <p class="side-meta" id="ply-count"></p>
             </div>
             <p class="moves-empty" id="moves-empty">Select a piece and a destination to start.</p>
@@ -80,17 +148,215 @@
             <p class="source-error" id="draft-warning" hidden>This tab couldn't save your moves. Keep it open to retain your variations.</p>
           </section>
 
-          <details class="analysis-fen">
-            <summary>Load a FEN</summary>
-            <form class="source-form" id="fen-form">
-              <label for="fen-input">Standard chess position (FEN)</label>
-              <div class="source-field">
-                <input id="fen-input" type="text" required maxlength="128" spellcheck="false" autocomplete="off" aria-describedby="fen-error">
-                <button class="quiet" type="submit">Load position</button>
+          <h2 class="tools-title" id="tools-title" tabindex="-1">Study tools</h2>
+          <details class="study-details" id="study-files">
+            <summary>Games and library</summary>
+            <div class="study-controls">
+              <p class="study-help">Open a PGN from your device. Saved games stay in this browser.</p>
+              <label>PGN file <input id="pgn-file" type="file" accept=".pgn,.txt,application/x-chess-pgn,text/plain"></label>
+              <form id="pgn-form" class="study-controls">
+                <label>Paste PGN <textarea id="pgn-text" rows="3" spellcheck="false" required></textarea></label>
+                <button class="quiet browser-engine-button" type="submit">Read PGN</button>
+              </form>
+              <div id="pgn-selection" class="study-row" hidden>
+                <select id="pgn-games" aria-label="Game from PGN"></select>
+                <button class="quiet browser-engine-button" id="pgn-open" type="button">Open game</button>
+              </div>
+              <button class="quiet" id="library-restore" type="button" hidden>Add these games to library</button>
+              <div class="study-row">
+                <button class="quiet" id="pgn-download-study" type="button">Download PGN</button>
+                <button class="quiet" id="copy-fen" type="button">Copy FEN</button>
+                <button class="quiet" id="copy-position-link" type="button">Copy position link</button>
+                <button class="quiet" id="download-diagram" type="button">Download diagram</button>
+              </div>
+              <input id="study-copy-text" aria-label="Text to copy" spellcheck="false" readonly hidden>
+              <p class="study-help" id="study-files-status" role="status"></p>
+              <form id="library-save-form" class="study-controls study-collection">
+                <h3>Save to library</h3>
+                <label>Game name <input id="library-name" placeholder="Use the PGN title"></label>
+                <label>Collection (optional) <input id="library-collection" placeholder="For example, My tournaments"></label>
+                <button class="quiet browser-engine-button" id="library-save" type="submit">Save game</button>
+              </form>
+              <h3 class="study-collection">Saved games</h3>
+              <label>Find saved games <input id="library-search" type="search" placeholder="Name or collection"></label>
+              <p class="study-help" id="library-count">No games saved on this device.</p>
+              <div id="library-entries" class="study-controls" hidden>
+                <select id="library-games" aria-label="Saved game"></select>
+                <div class="study-row">
+                  <button class="quiet" id="library-open" type="button">Open saved game</button>
+                  <button class="quiet" id="library-delete" type="button">Remove</button>
+                </div>
+              </div>
+              <button class="quiet" id="library-download" type="button" disabled>Download library PGN</button>
+              <p class="study-help" id="library-status" role="status"></p>
+            </div>
+          </details>
+
+          <details class="study-details">
+            <summary>Position and notes</summary>
+            <form class="study-controls" id="fen-form">
+              <label>Rules
+                <select id="fen-variant">
+                  <option>Standard</option><option>Chess960</option><option>Atomic</option><option>Antichess</option>
+                  <option>Crazyhouse</option><option>Horde</option><option>King of the Hill</option><option>Racing Kings</option><option>Three-check</option>
+                </select>
+              </label>
+              <label>Position (FEN or EPD)
+                <input id="fen-input" type="text" required spellcheck="false" autocomplete="off" aria-describedby="fen-error">
+              </label>
+              <div class="study-row">
+                <button class="quiet primary" type="submit">Load position</button>
+                <button class="quiet" type="button" id="variant-start">Use starting FEN</button>
               </div>
               <p id="fen-error" class="source-error" role="status"></p>
             </form>
+            <form id="move-input-form" class="study-controls study-collection">
+              <label>Type a move (SAN or UCI) <input id="move-input" required autocomplete="off" spellcheck="false"></label>
+              <button class="quiet" type="submit">Play move</button>
+              <p id="move-input-status" class="study-help" role="status"></p>
+            </form>
+            <div id="study-notes" class="study-notes"></div>
+            <form id="study-note-form" class="study-controls">
+              <label>Note for this position <textarea id="study-note" rows="2" required></textarea></label>
+              <button class="quiet" type="submit">Add note</button>
+            </form>
           </details>
+
+          <details class="study-details" id="study-openings">
+            <summary>Opening names</summary>
+            <div class="study-controls">
+              <p id="opening-position" role="status"></p>
+              <label>Find an opening <input type="search" id="opening-search" placeholder="Name or ECO code"></label>
+              <p class="study-help" id="opening-search-status" role="status"></p>
+              <ul id="opening-matches" class="opening-matches"></ul>
+              <a href="https://github.com/lichess-org/chess-openings">Lichess opening names (CC0)</a>
+            </div>
+          </details>
+
+          <details class="study-details">
+            <summary>Opening stats and endgames</summary>
+            <div class="study-controls">
+              <p class="study-help">These lookups send the current position to Lichess.</p>
+              <form class="study-controls" id="opening-moves-form">
+                <label>Game database <select id="explorer-source"><option value="masters">Masters</option>
+                  <option value="lichess">Lichess rated games</option><option value="broadcasts">Broadcasts (experimental)</option></select></label>
+                <button class="quiet browser-engine-button" id="opening-moves-button" type="submit">Look up opening moves</button>
+              </form>
+              <table class="study-table">
+                <thead><tr><th scope="col">Move</th><th scope="col">White wins</th><th scope="col">Draws</th><th scope="col">Black wins</th></tr></thead>
+                <tbody id="explorer-moves"></tbody>
+              </table>
+              <button class="quiet" id="tablebase-button" type="button">Check tablebase moves</button>
+              <table class="study-table">
+                <thead><tr><th scope="col">Move</th><th scope="col">Outcome</th><th scope="col">DTZ</th></tr></thead>
+                <tbody id="tablebase-moves"></tbody>
+              </table>
+              <p class="study-help" id="position-data-status" role="status"></p>
+            </div>
+          </details>
+
+          <details class="study-details">
+            <summary>Public games and players</summary>
+            <form class="study-controls" id="public-games-form">
+              <label>Games from <select id="public-games-provider"><option value="lichess">Lichess finished games</option>
+                <option value="chesscom">Chess.com (monthly archive)</option></select></label>
+              <label>Public username <input id="public-games-user" required pattern="[a-zA-Z0-9_\-]+" spellcheck="false"></label>
+              <label id="public-games-month-row" hidden>Archive month <input type="month" id="public-games-month"></label>
+              <div id="public-games-dates" class="study-row">
+                <label>From (optional) <input type="date" id="public-games-since"></label>
+                <label>To (optional) <input type="date" id="public-games-until"></label>
+              </div>
+              <div class="study-row">
+                <button class="quiet browser-engine-button" id="public-games-button" type="submit">Find games</button>
+                <button class="quiet" id="public-games-cancel" type="button" hidden>Stop import</button>
+              </div>
+              <p class="study-help" id="public-games-status" role="status"></p>
+            </form>
+            <form class="study-controls study-collection" id="public-study-form">
+              <label>Public Lichess study or chapter <input id="public-study-url" required placeholder="https://lichess.org/study/…" spellcheck="false"></label>
+              <div class="study-row">
+                <button class="quiet" id="public-study-button" type="submit">Load study PGN</button>
+                <button class="quiet" id="public-study-cancel" type="button" hidden>Stop study import</button>
+              </div>
+              <p class="study-help" id="public-study-status" role="status"></p>
+            </form>
+            <form class="study-controls study-collection" id="fide-form">
+              <label>FIDE player <input id="fide-query" required placeholder="Name or FIDE ID"></label>
+              <button class="quiet" id="fide-button" type="submit">Look up rating</button>
+              <p class="study-help" id="fide-status" role="status"></p>
+              <ul class="opening-matches" id="fide-results"></ul>
+            </form>
+          </details>
+
+          <details class="study-details">
+            <summary>Solo practice</summary>
+            <div class="study-controls">
+              <div class="study-row">
+                <button type="button" class="quiet browser-engine-button" id="puzzle-next">Next mate drill</button>
+                <button type="button" class="quiet" id="puzzle-reviewed" disabled>Practise a reviewed position</button>
+                <button type="button" class="quiet" id="puzzle-daily">Lichess daily puzzle</button>
+              </div>
+              <div class="study-row">
+                <button type="button" class="quiet" id="puzzle-solution" disabled>Show solution</button>
+                <button type="button" class="quiet" id="puzzle-exit" hidden>Back to analysis</button>
+              </div>
+              <h3 class="study-collection">Play against Stockfish</h3>
+              <label>Play as <select id="opponent-side"><option value="white">White</option><option value="black">Black</option></select></label>
+              <label>Computer strength
+                <select id="opponent-skill">
+                  <option value="0">Beginner</option><option value="6" selected>Club</option>
+                  <option value="13">Strong</option><option value="20">Full strength</option>
+                </select>
+              </label>
+              <button type="button" class="quiet browser-engine-button" id="opponent-start">Play Stockfish from here</button>
+              <label>Endgame practice
+                <select id="endgame-position"><option value="rook">King and rook</option><option value="queen">King and queen</option>
+                  <option value="pawn">King and pawn</option></select>
+              </label>
+              <button type="button" class="quiet" id="endgame-practise">Play this endgame as White</button>
+              <button type="button" class="quiet" id="coordinate-start">Train board coordinates</button>
+            </div>
+          </details>
+
+          <details class="study-details">
+            <summary>Game review</summary>
+            <div class="study-controls">
+              <p class="study-help">See where the game turned. Stockfish checks each position on the selected line in this browser.</p>
+              <label>Seconds per position
+                <input id="game-review-time" type="number" min="0.001" max="9007199254740" step="0.001" value="0.5" required>
+              </label>
+              <button class="quiet browser-engine-button" id="game-review-run" type="button" disabled>Review this line</button>
+              <progress id="game-review-progress" aria-label="Game review progress" hidden></progress>
+              <p class="study-help" id="game-review-status" role="status"></p>
+              <p class="study-help" id="review-position-eval"></p>
+              <p id="game-review-accuracy" class="study-help"></p>
+              <figure id="game-review-graph" hidden>
+                <svg viewBox="0 0 300 72" role="img" aria-label="Stockfish evaluation across the line, above the centre for White and below for Black">
+                  <path d="M0 36H300" class="review-midline"/>
+                  <path class="review-line" fill="none"/>
+                </svg>
+                <figcaption class="study-help">Engine estimate, from White's point of view.</figcaption>
+              </figure>
+              <section id="game-review-summary" hidden>
+                <h3>Turning points</h3>
+                <ol id="game-review-moments" class="review-moments"></ol>
+              </section>
+            </div>
+          </details>
+
+          <details class="study-details">
+            <summary>Offline downloads</summary>
+            <div class="study-controls">
+              <p class="study-help">Keep the board, opening names and local drills available without a connection.</p>
+              <label class="study-check"><input type="checkbox" id="offline-include-engine"> Include Stockfish (1.9 MB)</label>
+              <div class="study-row">
+                <button class="quiet browser-engine-button" id="offline-download" type="button">Download Analysis for offline use</button>
+                <button class="quiet" id="offline-remove" type="button" hidden>Remove download</button>
+              </div>
+              <p class="study-help" id="offline-status" role="status"></p>
+            </div>
+          </details>
+
         </div>
       </main>
     </div>

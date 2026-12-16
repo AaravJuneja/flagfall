@@ -101,6 +101,19 @@ If the Lichess broadcast is unavailable, download the [championship PGN from The
 
 Open [the analysis board](https://chess.squeakyfiddlepro.me/analysis/) to play either side from the starting position or load a standard chess FEN. Click or drag pieces. With the board focused, use the arrow keys to move between squares and Enter or Space to select one. Use the move list, the controls under the board, or `←` and `→` outside the board to step back. Play a different move to start a variation. The original continuation stays in the list beside the move where the lines diverge. Click a variation to switch to it, then step forward to pick up its saved continuation. All branches and your viewed position survive a reload in the same tab. Resetting the board or loading a new FEN asks before clearing your moves.
 
+Click **Run engine in this browser** to load Stockfish 19 Lite for standard chess, without installing anything. It downloads about 1.9 MB on first use, uses one thread, and pauses when the tab is hidden. Open **Browser engine settings** to adjust candidate lines, memory, search limits, playing strength, or win, draw and loss estimates. The recommended time and depth limits are both unlimited. Settings are saved in this browser, and starting the engine is opt-in each time. Proven tablebases and matching native analysis take priority.
+
+### Games, review, and solo practice
+
+- **Games and library** opens local and pasted PGNs, including collections with multiple games. It keeps variations, clocks, comments, glyphs and recognized board marks. Add notes, save games under a collection, search by name, export the current game, or download a library PGN. A library export preserves the collection, display name and viewed branch. Import it in another browser and choose **Add these games to library**. Browser memory and storage determine how much you can open and save; keep important PGNs as files.
+- **Position and notes** accepts FEN or EPD, typed SAN or UCI moves, and the Lichess variants. **Use starting FEN** supplies a fresh position for the selected rules, including a random Chess960 start. Browser and paired Stockfish search standard chess only. **Download diagram** saves a simple SVG of the current position.
+- **Game review** runs Stockfish on the selected line at your chosen time per position. It shows an evaluation graph and turning points, with the move played and the best line the engine found. A complete pass also shows accuracy. **Solo practice** includes mate-in-one, coordinate and endgame drills, positions from your own game reviews, the Lichess daily puzzle, and local play against Stockfish.
+- **Opening names** loads a [CC0 Lichess opening index](https://github.com/lichess-org/chess-openings/tree/48a8c0e733facfdc9a3723fe882e51ec28014074) from Flagfall. **Opening stats and endgames** sends the current position to Lichess only when you ask for game counts or tablebase moves. **Public games and players** imports recent finished public Lichess games, public Lichess studies, and Chess.com monthly PGN archives. It also looks up FIDE ratings via Lichess.
+
+Imported games, drills, and computer play start with **Keep this game offline** enabled. Local files and positions in that mode do not go to the native relay or remote analysis providers. You can use the browser engine. Requesting a daily puzzle or personal-history import contacts its named provider.
+
+**Offline downloads** saves the Analysis board, local drills, and opening names on this device. Include Stockfish if you also want engine analysis while disconnected. Removing the offline download leaves your saved games in the library.
+
 If your `chess` launcher is configured to publish, run `chess --analysis` and open the private link it prints. Otherwise, set the [publish token](#cloudflare-workers) and give the CLI your Worker's endpoint:
 
 ```sh
@@ -131,7 +144,7 @@ Right-click a square to highlight it, or right-click and drag between squares to
 
 ### Reviewing a game
 
-Click any move, use the arrows under the move list, or press `←` and `→` to step through earlier positions. **Latest position** returns to the game. In review, each clock shows that player's last recorded time at or before the viewed position and stays frozen. Flagfall shows the saved best move and evaluation when available, then checks the remote sources described under [Remote analysis](#remote-analysis). **Run free analysis** covers uncached standard positions. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns.
+Click any move, use the arrows under the board, or press `←` and `→` to step through earlier positions. The outer arrows jump to the start and the latest position. In review, each clock shows that player's last recorded time at or before the viewed position and stays frozen. Flagfall shows the saved best move and evaluation when available, then checks the remote sources described under [Remote analysis](#remote-analysis). **Run free analysis** covers uncached standard positions. **Open in Lichess analysis** opens the shown position on Lichess. A `+N` next to a player is their material lead in pawns.
 
 ### Move labels and accuracy
 
@@ -141,6 +154,8 @@ For standard games that start from the usual initial position, open **Accuracy b
 
 **Download PGN** saves the whole game with the available evaluations and clocks (`[%eval]` and `[%clk]`), the marks `$6`, `$2`, and `$4` for inaccuracies, mistakes, and blunders, and the recommended move where known.
 
+**Analyse this game** takes the game and the ply you were viewing to Flagfall's Analysis board in the same tab. The event menu offers local PGN import, a device-local watchlist, public Lichess TV games and published broadcast standings where available. **Open on Lichess** takes you to the original game or broadcast. **Add round to calendar** downloads an `.ics` file for a round with a published start time.
+
 ### Evaluations and clocks
 
 Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates the position as equal at the displayed depth. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
@@ -149,7 +164,7 @@ Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates th
 
 Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship.
 
-Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Visible live rounds stream PGN directly from Lichess and fall back to checking about every 10 seconds if the stream is interrupted. Ordinary online games can be analysed once they finish.
+Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Visible live rounds stream PGN directly from Lichess. After interruption, Watch keeps the last board while reconnecting and links to the original broadcast. It downloads round PGN snapshots once the round is marked finished. Ordinary online games can be analysed once they finish.
 
 ### Remote analysis
 
@@ -172,6 +187,7 @@ On Watch, open **Remote analysis sources** below the Stockfish lines to choose w
 | `chess --pgn match.pgn` | With no browser or publishing, analysis runs locally. The CLI reads your PGN, runs Stockfish, and keeps continuous search checkpoints in local SQLite. |
 | Following or browsing games | The CLI or browser requests broadcasts and public games from Lichess by ID. The CLI's Masters explorer sends the current FEN and legal move count unless disabled; local PGN runs skip it. If set, `LICHESS_TOKEN` authenticates the CLI's Lichess feed requests. |
 | Watch evaluations | When enabled and applicable, the browser sends the viewed FEN to Lichess cloud, Lichess tablebases, and Stockfish Online. For Sesse it requests reports through the hosted Worker, including the viewed FEN and ply for archive lookups. The localhost viewer can also make browser requests to providers. |
+| Browser Stockfish | The engine files download from Flagfall and the search runs in the browser. The existing lookup still sends eligible endgame FENs to Lichess tablebases. |
 | Hosted publishing with `--publish-url` | The CLI sends game snapshots to the Worker, including moves, player information, clocks, and engine lines when available. The latest snapshot is stored in Cloudflare and is public through Watch. This also applies to local PGNs if you explicitly publish them. |
 | Private browser pairing | The browser sends the starting FEN, moves on the viewed branch, and a revision ID to the Cloudflare relay. The engine sends lines and its configured threads and hash size. The relay passes messages in memory without saving a game history. The analysis board also sends eligible endgame FENs to Lichess tablebases, even when unpaired. Other branches stay in that browser tab. |
 | Install and update | `install-engine` fetches the pinned engine from official Stockfish releases or source. `chess update` requests release information, checksums, and the executable from GitHub. Neither sends your games or checkpoints. |
@@ -205,18 +221,18 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 |---|---|---|
 | `PUBLISH_TOKEN` | Hosted Worker | Authenticates the broadcast publisher and the native analysis relay. |
 | `FLAGFALL_PUBLISH_TOKEN` | With `--publish-url` | Gives the local process the matching token. |
-| `LICHESS_TOKEN` | For authenticated broadcasts | Lichess token with `study:read` scope. The public championship feed works without it. |
+| `LICHESS_TOKEN` | For authenticated broadcasts | Lichess token with `study:read` scope. Optional while Lichess allows anonymous streaming. |
 
 ### How production runs
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
 - **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest native game snapshot and pushes updates over WebSockets. Private analysis sessions use separate WebSockets without storing the games in Cloudflare. A third Durable Object class relays Sesse's live reports without storing history.
-- **Live championship:** Hosted Watch streams the board directly from Lichess. A connected `chess` publisher supplies matching analysis and saved evaluations. Watch uses [remote analysis](#remote-analysis) when the publisher is behind or offline. Tournament metadata is cached for 60 seconds, and Watch fetches the final PGN if needed. Explicitly published games from other events and one-off PGNs can still be shown on Watch.
+- **Live championship:** Watch streams the board directly from Lichess. A connected `chess` publisher supplies matching analysis and saved evaluations. Watch uses [remote analysis](#remote-analysis) when the publisher is behind or offline. Tournament metadata is cached for 60 seconds. Watch retries interruptions signed out, keeps the last position available for replay, and offers the official broadcast if Lichess keeps refusing the stream. It fetches the final PGN if needed after the round finishes. Explicitly published games from other events and one-off PGNs can still be shown on Watch.
 
 ## Feed and engine choices
 
 - Flagfall [pins an official Stockfish development build](scripts/stockfish-release.env). When upstream removes an older development archive, the installer builds the pinned commit on Linux (`git`, `make`, `g++`) and macOS (`git`, `make`, Xcode Command Line Tools). On Windows, pull the newer pin or use a [stable release](https://stockfishchess.org/download/) with `--engine`. Stockfish's [build instructions](https://official-stockfish.github.io/docs/stockfish-wiki/Compiling-from-source.html) cover compiling your own binary.
-- Lichess documents [tournament and round PGN streams](https://lichess.org/api#tag/broadcasts/GET/api/stream/broadcast/tour/{broadcastTourId}.pgn). Flagfall uses the moves, clocks, result, player titles and ratings, and opening when they appear in the PGN. It sends the full move history to one native UCI process. On disconnect it backs off and reconnects. On HTTP 429 it waits at least 60 seconds. The public championship stream works without a token. For authenticated access, set `LICHESS_TOKEN` to a Lichess token with `study:read` scope.
+- Lichess documents [tournament and round PGN streams](https://lichess.org/api#tag/broadcasts/GET/api/stream/broadcast/tour/{broadcastTourId}.pgn). Flagfall uses the moves, clocks, result, player titles and ratings, and opening when they appear in the PGN. It sends the full move history to one native UCI process. On disconnect it backs off and reconnects. On HTTP 429 it waits at least 60 seconds. While Lichess still allows anonymous broadcasts, no token is needed. For authenticated CLI access, set `LICHESS_TOKEN` to a Lichess token with `study:read` scope.
 - [Chess.com Events](https://www.chess.com/events/2026-fide-chess-world-championship/games) covers the same match. Its [PubAPI](https://www.chess.com/news/view/published-data-api) does not document a live move-by-move endpoint for this over-the-board event.
 
 ## What already exists
@@ -230,11 +246,13 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 `uv.lock` pins the Python runtime dependencies: `aiohttp` handles streaming and the localhost server, [`chess` (python-chess)](https://pypi.org/project/chess/) handles PGN and UCI, and `psutil` detects machine resources. Bun bundles [chessops](https://github.com/niklasf/chessops) from `bun.lock` for PGN, variants, and legal moves on the analysis board. The Cloudflare Worker uses one Durable Object for the public native feed, one per private analysis session, and one per live Sesse feed.
 
+For written chess recaps in OpenCode, use [`@gotham-chess`](.opencode/skills/gotham-chess/SKILL.md). The project skill includes examples, source references and a PGN position probe backed by python-chess and optional native Stockfish.
+
 ## Performance
 
 See the [full performance and release audit](AUDIT.md) for the latest controlled comparison, live feed checks, and the remaining production measurements.
 
-In three cold local mobile runs per build, Watch's median board-ready time was 1.44 s, down from 1.57 s on `7952efc`, with 3.2 KB more compressed transfer and 7 ms more blocking. Analysis remained at about 0.73 s. Both builds received the same finished-game fixture and the test excluded public network latency.
+In a controlled mobile replay benchmark, stepping through a 1,200-ply PGN dropped from 120.7 ms to 10.7 ms per move after Analysis stopped rebuilding the move list. The new interface and study tools increased cold board-ready times against `7b74f9d`: Watch went from 1.15 s to 1.25 s and Analysis from 0.76 s to 1.12 s. Neither page requested Stockfish at startup. These are local measurements, separate from the hosted Lighthouse results below.
 
 ### Historical hosted Lighthouse benchmark
 
@@ -287,7 +305,11 @@ Notices for the standalone executables are in [`LICENSES.zip`](https://github.co
 
 Instrument Sans is copyright 2022 The Instrument Sans Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/OFL.txt).
 
-The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.2), [@badrap/result](https://github.com/badrap/result), four [Lucide](https://lucide.dev/) icons, and an adaptation of Scalachess's phase divider. See [third-party licenses](web/assets/third-party-licenses.txt).
+Literata is copyright 2017 The Literata Project Authors and is provided under the [SIL Open Font License 1.1](web/assets/fonts/Literata-OFL.txt). The Latin and Latin Extended semibold WOFF2 files come from [Fontsource 5.3.1](https://www.npmjs.com/package/@fontsource/literata/v/5.3.1). Both typefaces are served locally and included in offline Analysis downloads.
+
+The broadcast browser includes [chessops](https://github.com/niklasf/chessops/tree/v0.15.2), [@badrap/result](https://github.com/badrap/result), two [Lucide](https://lucide.dev/) icons, and an adaptation of Scalachess's phase divider. See [third-party licenses](web/assets/third-party-licenses.txt).
+
+Browser analysis uses the unmodified single-threaded Lite build of [Stockfish.js 19.0.2](https://github.com/nmrugg/stockfish.js/tree/v19.0.2), under GPL-3.0.
 
 The board uses the [Maestro](https://github.com/lichess-org/lila/tree/5b44d719ec/public/piece/maestro) pieces by sadsnake1 from Lichess, unmodified, under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). That license allows noncommercial use only, so replace the pieces in `web/assets/pieces/` before any commercial use.
 

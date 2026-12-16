@@ -1,8 +1,43 @@
 # Flagfall performance and release audit
 
-December 2026. This report keeps the historical hosted and CLI benchmarks separate from the final local comparison. The [README](README.md) describes the current behavior and setup.
+December 16, 2026. This report separates current local measurements, external feed checks, and historical hosted and CLI benchmarks. The [README](README.md) describes current behavior and setup.
 
-## Final browser audit
+## Current browser audit
+
+Flagfall now keeps the existing Analysis move buttons when stepping within a line. Only the selected move and its tab stop change. Switching branches still rebuilds the displayed line. Before the fix, every replay step rebuilt the entire list and forced the browser to lay it out again.
+
+### Long PGN replay
+
+The test loaded a synthetic 1,200-ply PGN with alternating legal knight moves and replayed 30 consecutive positions after five warm-up steps. Each step measures the synchronous click handler and resulting layout, without waiting for paint or any engine. Chromium 155 on the same Ryzen 5 4600H Linux host used a 412 × 823 mobile viewport, DPR 1.75 and 4× CPU slowdown. Three runs per build alternated order. The comparison isolates the replay fix within the study build because `7b74f9d` did not support browser PGN import.
+
+| Build | Median of run medians | Run median range | Slowest observed step |
+|---|---:|---:|---:|
+| Study build before move-list reuse | 120.7 ms | 120.2 to 133.1 ms | 294.9 ms |
+| Current build | 10.7 ms | 10.1 to 10.9 ms | 13.1 ms |
+
+That is an **11.3× speedup** in this long-game workload. A first load or a branch switch still builds the move list.
+
+### Cold board load
+
+Five fresh Chromium 155 browser contexts per page and build used the same mobile emulation and CPU slowdown. The local static server supplied gzip-compressed response bodies where applicable; the browser simulated 150 ms latency and 1,638 kbps down. Watch received a finished Game 13 snapshot over a mocked native WebSocket. Analysis opened unpaired and empty. Watch board-ready means pieces and move buttons are in the DOM; Analysis board-ready means pieces are in the DOM. Encoded bytes count local resource response bodies and omit headers and WebSocket frames. The cold test did not yield usable paint timing, so it is not a Lighthouse comparison.
+
+| Page | Build | Board-ready median (range) | Encoded body bytes | Requests |
+|---|---|---:|---:|---:|
+| Watch | [`7b74f9d`](https://github.com/AaravJuneja/flagfall/commit/7b74f9d) | 1.146 s (1.138 to 1.174 s) | 116,735 | 19 |
+| Watch | Current build | 1.253 s (1.236 to 1.258 s) | 142,353 | 22 |
+| Analysis | `7b74f9d` | 0.759 s (0.745 to 0.763 s) | 113,697 | 20 |
+| Analysis | Current build | 1.125 s (1.102 to 1.137 s) | 164,042 | 23 |
+
+The current build loads more UI code and a local display font. Watch was 107 ms slower on this fixture and Analysis was 366 ms slower. Both made **zero requests for Stockfish assets** in all cold runs. Stockfish.js 19.0.2 Lite costs another **1,874,331 bytes** before compression when explicitly started or included in offline downloads. Live move and depth delay over public networks is unmeasured.
+
+### Watch continuity
+
+- **Anonymous first:** Watch retries metadata and round streams without a login. A first refusal is retried; repeated authorization refusals slow the retries and direct viewers to the official broadcast. On interruption, the last position and replay remain available. Watch does not poll live-round PGN exports. It requests a final snapshot after the round is marked finished.
+- **Real stream checks:** The ongoing Penang Heritage City International Chess Open round returned HTTP `200` anonymously and delivered a PGN with 93 half-moves and 93 clock annotations. A separate browser test with a verified `study:read` token returned HTTP `200` and delivered clock-annotated PGN for the same round. These checks do not establish sustained availability, rate limits, or published-feed latency. No viewer sign-in is required by Flagfall.
+- **Signed-out alternatives:** The [documented Lichess embed](https://lichess.org/developers#embed-broadcast) returned HTTP `200` to a direct request, but the embedded headless-browser attempt encountered an anti-bot challenge. The official page remains the first link-out. [The Week in Chess PGN](https://theweekinchess.com/chessnews/events/world-chess-championship-2026) imported all 13 championship games without parse errors or clock annotations. It is a replay fallback.
+- **Regression tests:** Local Chromium fixtures verified recovery after a metadata or stream failure, repeated denials, no live export, calendar download, replay and handoff, offline Stockfish, and matching native and tablebase priority. Both text and chunked input parsed 1,200 annotated games totaling 2,971,293 bytes.
+
+## Earlier controlled browser audit
 
 The comparison used three cold Chrome 155 runs per page and build, on the same Ryzen 5 4600H Linux machine. Runs alternated the checkout of [`7952efc`](https://github.com/AaravJuneja/flagfall/commit/7952efc) and the candidate. Both used a 412 × 823 mobile viewport, DPR 1.75, 4× CPU slowdown, and a local server with 150 ms emulated latency and 1,638 kbps download throughput. Both builds received the same finished Game 13 PGN and offline publisher status through local fixtures. Analysis opened unpaired. Cloudflare and the public internet were outside this benchmark.
 
@@ -17,9 +52,9 @@ The Watch board-ready time is when the first game position and its last-move lab
 
 Watch's median board-ready time was 130 ms earlier, with 3.2 KB more transfer and 7 ms more blocking. The baseline board-ready range was 1.45 to 1.61 s; the candidate's three runs rounded to 1.44 s. Analysis's differences were small. These local results do not measure the effect of real Lichess, Sesse, or Cloudflare latency.
 
-### Live updates and requests
+### Live updates and requests in the earlier build
 
-- **Moves:** Watch uses Lichess's round PGN stream directly. A live broadcast opened successfully in Chromium. Controlled Chromium verification covered chunked PGN, updates before the native relay connected, replay, exact native analysis, a stale fallback snapshot, and a final result without a new move. On interruption, Watch checks snapshots about every 10 seconds and attempts to resume streaming. No steady-state snapshot polling is needed while the stream is healthy.
+- **Moves:** Watch used Lichess's round PGN stream directly. Controlled Chromium verification covered chunked PGN, updates before the native relay connected, replay, exact native analysis, stale snapshot rejection, and a final result without a new move. The earlier build used periodic snapshots during reconnect; the current Watch behavior is described above.
 - **Sesse:** Browsers now use one WebSocket for the selected live game across consecutive moves. This removes the preliminary browser-side `/sesse/live` HTTP long polls, which could renew about 200 times per viewer-hour in a quiet session at an 18-second timeout. That count is a model of the preliminary design, not production traffic. A local Worker received a live Sesse report and answered the WebSocket heartbeat. In a controlled two-viewer test, both viewers shared one upstream request at a time, node-only changes produced no downstream analysis frame, a depth change reached both, and closing the last viewer cancelled upstream work. An exact live report already in hand can also satisfy the Sesse lookup for that position.
 - **Provider priority:** The browser checks the starting position, move history, and current position before using a Sesse report. A verified tablebase remains authoritative, and matching live native Stockfish analysis takes precedence over remote engine lines. Replay and unavailable live feeds still use the cached Sesse snapshot and archives.
 
@@ -58,7 +93,7 @@ Historical Linux x86-64 results on a Ryzen 5 4600H, one CPU for each launch, wit
 
 ## Verification and release status
 
-- For this candidate: all 11 Python tests passed, the browser bundle built with the frozen lockfile, and the Wrangler dry run recognized all three Durable Object bindings and migrations. Live browser and Worker checks are described above.
-- The [published release](https://github.com/AaravJuneja/flagfall/releases/tag/stockfish-dev-20261208-feb944e2) provides direct executables for Linux x86-64, Apple Silicon macOS, and Windows x86-64. All published SHA-256 digests matched in the original check. [The release run](https://github.com/AaravJuneja/flagfall/actions/runs/48209072563) passed on all three platforms, including Windows executable replacement. A subsequent [verification-only run](https://github.com/AaravJuneja/flagfall/actions/runs/48212834176) built, tested, and attested all three executables without modifying the release. The latest executable assets predate this candidate.
-- A Linux updater smoke test installed the published raw executable in place. The installed bytes matched and a second run reported it was current. Runtime beyond the three CI targets is not covered by that release test.
-- The [dependency scan](https://github.com/AaravJuneja/flagfall/actions/runs/48212797609) found no known vulnerabilities in the two lockfiles with OSV-Scanner 2.7.1. The six pinned actions matched their latest stable upstream releases at the time of that check. The lockfiles and action pins did not change in this candidate. Dependency checks and provenance are partial security evidence.
+- All 11 Python tests passed on Python 3.11 and 3.13. The frozen Bun install, build, and Worker deployment dry run passed with all three Durable Object bindings. The dry run did not deploy or establish live throughput.
+- The latest [published release](https://github.com/AaravJuneja/flagfall/releases/tag/stockfish-dev-20261213-84eda064) contains direct Linux x86-64, Apple Silicon macOS, and Windows x86-64 executables, a license archive and checksums. The [publishing run](https://github.com/AaravJuneja/flagfall/actions/runs/49240401489) passed for all three platforms. This audit downloaded the assets, matched all four published SHA-256 digests and verified GitHub build attestations for all three executables. The published executables predate this source update.
+- The historical Linux updater smoke test installed and checked the raw executable; a second run reported it was current. Runtime beyond the release CI targets is untested.
+- On December 16, `uv lock --upgrade` advanced `multidict` from 7.2.1 to 7.3.0; `uv tree --locked --outdated --all-groups` reported no remaining updates. Bun's package refresh left the browser lockfile unchanged. OSV-Scanner 2.7.1 found no issues in the refreshed lockfiles. The pinned GitHub Actions and scanner matched the latest stable releases, and the native Stockfish pin matched the latest published development build.

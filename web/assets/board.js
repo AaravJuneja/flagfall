@@ -60,9 +60,20 @@ export function createBoard({ interactive = false, canAnnotate, onFlip }) {
   const overlay = document.getElementById("board-annotations");
   const description = document.getElementById("board-desc");
   const flip = document.getElementById("flip");
+  const stepper = document.querySelector(".stepper");
+  const [first, previous, next, last] = stepper.querySelectorAll("button");
   const marks = new Map();
   let drag = null;
   let flipped = localStorage.getItem("flagfall.flipped") === "true";
+
+  function renderStepper(ply, count) {
+    const focused = document.activeElement;
+    first.disabled = previous.disabled = ply === 0;
+    last.disabled = next.disabled = ply === count;
+    if (stepper.contains(focused) && focused.disabled) {
+      (count ? (ply === 0 ? next : previous) : flip).focus({ preventScroll: true });
+    }
+  }
 
   function squareCenter(square) {
     const file = FILES.indexOf(square[0]);
@@ -106,6 +117,13 @@ export function createBoard({ interactive = false, canAnnotate, onFlip }) {
     if (!marks.size && !drag) return;
     marks.clear();
     drag = null;
+    renderMarks();
+  }
+
+  function setAnnotations(shapes) {
+    drag = null;
+    marks.clear();
+    for (const { from, to, color } of shapes) marks.set(from + to, color === "yellow" ? "orange" : color);
     renderMarks();
   }
 
@@ -220,5 +238,5 @@ export function createBoard({ interactive = false, canAnnotate, onFlip }) {
     onFlip();
   });
   build();
-  return { render, clearAnnotations, get flipped() { return flipped; } };
+  return { render, renderStepper, clearAnnotations, setAnnotations, get flipped() { return flipped; } };
 }

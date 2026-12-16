@@ -3,6 +3,16 @@ Copyright Niklas Fiekas and contributors
 GPL-3.0-or-later: https://www.gnu.org/licenses/gpl-3.0.html
 Source: https://github.com/niklasf/chessops/tree/v0.15.2
 
+Stockfish.js 19.0.2, Lite single-threaded WebAssembly build
+Copyright 2004-2026 the Stockfish developers and Stockfish.js contributors
+GPL-3.0: https://github.com/nmrugg/stockfish.js/blob/v19.0.2/Copying.txt
+Corresponding source and build instructions: https://github.com/nmrugg/stockfish.js/tree/v19.0.2
+Unmodified release assets: https://github.com/nmrugg/stockfish.js/releases/tag/v19.0.2
+
+Lichess chess opening names and move sequences
+CC0-1.0: https://creativecommons.org/publicdomain/zero/1.0/
+Source: https://github.com/lichess-org/chess-openings/tree/48a8c0e733facfdc9a3723fe882e51ec28014074
+
 Scalachess Divider (adapted)
 Source: https://github.com/lichess-org/scalachess/blob/master/core/src/main/scala/Divider.scala
 MIT License
@@ -50,7 +60,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-Lucide chevrons-up-down, x, chevron-left, and chevron-right
+Lucide chevrons-up-down and x
 ISC License
 
 Copyright (c) 2026 Lucide Icons and Contributors
@@ -67,7 +77,7 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-The x, chevron-left, and chevron-right icons are derived from Feather.
+The x icon is derived from Feather.
 The MIT License (MIT)
 
 Copyright (c) 2013-present Cole Bemis

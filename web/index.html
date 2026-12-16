@@ -4,8 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark light">
-    <meta name="theme-color" content="#131c18" media="(prefers-color-scheme: dark)">
-    <meta name="theme-color" content="#eef0ea" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#113d34">
     <title>Flagfall</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
     <link rel="preload" href="/assets/fonts/instrument-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -28,8 +27,6 @@
     <svg class="sprite" aria-hidden="true" focusable="false">
       <symbol id="icon-events" viewBox="0 0 24 24"><path d="m7 10 5-5 5 5m-10 4 5 5 5-5"/></symbol>
       <symbol id="icon-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
-      <symbol id="icon-prev" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
-      <symbol id="icon-next" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
     </svg>
 
     <div class="app">
@@ -39,7 +36,10 @@
             <path d="M22 0V-81A22 22 0 0 1 44 -103H62M0 -63H50M83 0V-112M169 -36A27 27 0 1 1 115 -36A27 27 0 1 1 169 -36ZM169 -72V0M255 -36A27 27 0 1 1 201 -36A27 27 0 1 1 255 -36ZM255 -72V12A27 27 0 0 1 228 39H206M300 0V-81A22 22 0 0 1 322 -103H340M278 -63H328M405 -36A27 27 0 1 1 351 -36A27 27 0 1 1 405 -36ZM405 -72V0M437 0V-112M469 0V-112"/>
           </svg></a>
         </h1>
-        <a class="quiet analysis-link" href="/analysis/">Analysis</a>
+        <nav class="main-nav" aria-label="Main">
+          <a href="/" aria-current="page">Watch</a>
+          <a href="/analysis/">Analysis</a>
+        </nav>
         <div class="link" id="link" data-alert="false">
           <svg class="mark" viewBox="0 0 40 40" aria-hidden="true" focusable="false">
             <circle class="mark-dial" cx="20" cy="20" r="15.5"/>
@@ -54,19 +54,15 @@
       </header>
 
       <main class="desk">
-        <section class="stage" aria-labelledby="game-title">
+        <section class="stage" id="watch-board" aria-labelledby="game-title" tabindex="-1">
           <div class="stage-head">
-            <div class="stage-context">
-              <button class="quiet event-switch" id="event-switch" type="button" aria-haspopup="dialog">
-                <span id="event-name">World Chess Championship</span>
-                <svg class="small-icon" aria-hidden="true"><use href="#icon-events"/></svg>
-                <span class="sr-only">, browse Lichess broadcasts</span>
-              </button>
-              <h2 class="game-title" id="game-title" tabindex="-1">Waiting for a game</h2>
-              <p class="freshness" id="freshness">Games appear here as soon as the broadcast sends one.</p>
-            </div>
-            <button class="quiet" id="flip" type="button" aria-pressed="false">Flip board</button>
+            <button class="event-switch" id="event-switch" type="button" aria-haspopup="dialog" aria-controls="event-dialog">
+              <span id="event-name">World Chess Championship</span>
+              <svg class="small-icon" aria-hidden="true"><use href="#icon-events"/></svg>
+            </button>
+            <span class="side-meta" id="round-name"></span>
           </div>
+          <h2 class="game-title" id="game-title">Waiting for a game</h2>
 
           <div class="player" id="player-top"></div>
           <div class="board-wrap">
@@ -77,12 +73,33 @@
           </div>
           <p class="sr-only" id="board-desc"></p>
           <div class="player" id="player-bottom"></div>
+          <div class="board-tools">
+            <div class="stepper" id="move-nav" role="group" aria-label="Replay" hidden>
+              <button type="button" id="move-first" class="step-first" aria-label="Starting position" title="Starting position"></button>
+              <button type="button" id="move-prev" class="step-prev" aria-label="Previous move" title="Previous move (←)"></button>
+              <button type="button" id="move-next" class="step-next" aria-label="Next move" title="Next move (→)"></button>
+              <button type="button" id="move-live" class="step-last" aria-label="Latest position" title="Latest position"></button>
+            </div>
+            <button class="quiet flip" id="flip" type="button" aria-pressed="false"><svg class="small-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10a9 9 0 0 1 16-4l2 3m0-6v6h-6M21 14a9 9 0 0 1-16 4l-2-3m0 6v-6h6"/></svg>Flip board</button>
+          </div>
+          <p class="freshness" id="freshness">Games appear here as soon as the broadcast sends one.</p>
+          <div class="broadcast-actions">
+            <a class="broadcast-source" id="broadcast-source" href="https://lichess.org/broadcast" target="_blank" rel="noopener" hidden>Open on Lichess</a>
+            <button class="quiet" id="round-calendar" type="button" hidden>Add round to calendar</button>
+          </div>
         </section>
+
+        <nav class="panel-nav" aria-label="Watch panels">
+          <a href="#watch-board">Board</a>
+          <a href="#games-title">Games</a>
+          <a href="#engine-title">Engine</a>
+          <a href="#moves-title">Moves</a>
+        </nav>
 
         <div class="side">
           <section class="games" id="games" aria-labelledby="games-title" hidden>
             <div class="side-head">
-              <h2 id="games-title">Games</h2>
+              <h2 id="games-title" tabindex="-1">Games</h2>
               <select class="quiet round-select" id="round-select" aria-label="Round" hidden></select>
               <button class="quiet" id="follow" type="button" hidden>Follow latest</button>
             </div>
@@ -91,13 +108,13 @@
 
           <section aria-labelledby="engine-title">
             <div class="side-head">
-              <h2 id="engine-title">Stockfish</h2>
+              <h2 id="engine-title" tabindex="-1">Stockfish</h2>
               <p class="side-meta" id="engine-meta"></p>
             </div>
             <p class="engine-resources" id="engine-resources" hidden></p>
-            <ol class="lines" id="lines"></ol>
+            <ol class="lines" id="lines" aria-label="Candidate lines"></ol>
             <div class="lines-actions">
-              <button class="quiet" id="cloud-action" type="button" hidden>Run free analysis</button>
+              <button class="quiet primary" id="cloud-action" type="button" hidden>Run free analysis</button>
               <a class="quiet" id="lichess-link" href="https://lichess.org/analysis" target="_blank" rel="noopener" hidden>Open in Lichess analysis</a>
             </div>
             <details class="analysis-sources" id="analysis-sources">
@@ -123,15 +140,13 @@
         <div class="side side-moves">
           <section class="moves-panel" aria-labelledby="moves-title">
             <div class="side-head">
-              <h2 id="moves-title">Moves</h2>
+              <h2 id="moves-title" tabindex="-1">Moves</h2>
               <p class="side-meta" id="opening"></p>
             </div>
             <ol class="moves" id="moves"></ol>
-            <div class="move-nav" id="move-nav" hidden>
-              <button class="quiet" id="move-prev" type="button" aria-label="Previous move" title="Previous move (←)"><svg class="small-icon" aria-hidden="true"><use href="#icon-prev"/></svg></button>
-              <button class="quiet" id="move-next" type="button" aria-label="Next move" title="Next move (→)"><svg class="small-icon" aria-hidden="true"><use href="#icon-next"/></svg></button>
-              <button class="quiet" id="move-live" type="button" hidden>Latest position</button>
-              <button class="quiet pgn-download" id="pgn-download" type="button">Download PGN</button>
+            <div class="move-actions" id="move-actions" hidden>
+              <button class="quiet primary" id="analyse-game" type="button" hidden>Analyse this game</button>
+              <button class="quiet" id="pgn-download" type="button">Download PGN</button>
             </div>
             <ul class="review-summary" id="review-summary" aria-label="Accuracy" hidden></ul>
             <details class="phase-accuracy" id="phase-accuracy" hidden>
@@ -151,20 +166,35 @@
       <div class="event-dialog-head">
         <h2 id="event-title">Lichess broadcasts</h2>
         <form method="dialog">
-          <button class="quiet event-close" type="submit" aria-label="Close"><svg class="small-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
+          <button class="quiet event-close" type="submit" aria-label="Close" autofocus><svg class="small-icon" aria-hidden="true"><use href="#icon-close"/></svg></button>
         </form>
       </div>
       <form id="source-form" class="source-form">
         <label for="source-input">Lichess link or ID</label>
         <div class="source-field">
           <input id="source-input" type="text" required autocomplete="off" spellcheck="false" aria-describedby="source-error">
-          <button class="quiet" type="submit">Open</button>
+          <button class="quiet primary" type="submit">Open</button>
         </div>
         <p id="source-error" class="source-error" role="status"></p>
       </form>
-      <a class="event-row" id="championship-link" href="/" autofocus>
+      <a class="event-row" id="championship-link" href="/">
         <span>World Chess Championship</span><span>Home</span>
       </a>
+      <details class="event-extra">
+        <summary>Watchlist</summary>
+        <button class="quiet" id="watchlist-toggle" type="button">Save current game or round</button>
+        <p id="watchlist-status" role="status"></p>
+        <div id="watchlist-results"></div>
+      </details>
+      <details class="event-extra">
+        <summary id="event-tv">Browse Lichess TV</summary>
+        <div id="tv-results" aria-live="polite"></div>
+      </details>
+      <details class="event-extra" hidden>
+        <summary id="event-standings">Broadcast standings</summary>
+        <div id="standings-results" aria-live="polite"></div>
+      </details>
+      <a class="quiet open-local-pgn" href="/analysis/#open-pgn">Open a local PGN</a>
       <div id="event-results"></div>
     </dialog>
 

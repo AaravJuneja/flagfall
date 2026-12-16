@@ -6,3 +6,6 @@
 
 /assets/boards/wood4-v1.webp
   Cache-Control: public, max-age=31536000, immutable
+
+/assets/stockfish/19.0.2/*
+  Cache-Control: public, max-age=31536000, immutable

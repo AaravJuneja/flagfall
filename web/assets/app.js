@@ -1,5 +1,7 @@
-import { createBoard, displayEval, el, parseFen, showEngineLimits, TABLEBASE_WIN, whiteShare } from "./board.js";
+import { createBoard, displayEval, el, parseFen, showEngineLimits, whiteShare } from "./board.js";
+import { gameAccuracy, JUDGEMENTS, judgement, parseScore } from "./game-accuracy.js";
 import { connectRelay } from "./relay.js";
+import { downloadText, studyTransferKey } from "./study-transfer.js";
 
 const LOW_TIME_SECONDS = 300;
 const params = new URLSearchParams(location.search);
@@ -86,80 +88,6 @@ function clockTime(date) {
   return timeFormat.format(date);
 }
 
-/* Move review: Lichess's published formulas (lichess.org/page/accuracy and lila's Advice.scala) */
-
-const JUDGEMENTS = {
-  inaccuracy: { glyph: "?!", name: "Inaccuracy" },
-  mistake: { glyph: "?", name: "Mistake" },
-  blunder: { glyph: "??", name: "Blunder" },
-};
-
-const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
-const winningChances = (cp) => 2 / (1 + Math.exp(-0.00368208 * cp)) - 1;
-
-// "#+3" means White mates; "#-0" means White has been mated.
-function parseScore(text) {
-  const raw = String(text ?? "");
-  // Treat a tablebase win as decisive, like the ±10 pawn cap Lichess applies to scores.
-  const won = raw.match(TABLEBASE_WIN);
-  if (won) return { cp: won[1] === "1-0" ? 1000 : -1000, tablebase: true };
-  const mate = raw.match(/^#([+-]?)(\d+)$/);
-  if (mate) return { mate: Number(mate[2]), white: mate[1] !== "-" };
-  const pawns = Number.parseFloat(raw);
-  return Number.isFinite(pawns) ? { cp: Math.round(pawns * 100) } : null;
-}
-
-function winPercent(score) {
-  const cp = score.mate === undefined ? score.cp : score.white ? 1000 : -1000;
-  return 50 + 50 * winningChances(clamp(cp, -1000, 1000));
-}
-
-function judgement(before, after, white) {
-  const sign = white ? 1 : -1;
-  if (before.cp !== undefined && after.cp !== undefined) {
-    const drop = winningChances(before.cp * sign) - winningChances(after.cp * sign);
-    return drop >= 0.3 ? "blunder" : drop >= 0.2 ? "mistake" : drop >= 0.1 ? "inaccuracy" : null;
-  }
-  const against = after.mate !== undefined && after.white !== white;
-  if (before.cp !== undefined && against) {
-    const cp = before.cp * sign;
-    return cp < -999 ? "inaccuracy" : cp < -700 ? "mistake" : "blunder";
-  }
-  if (before.mate !== undefined && before.white === white && (after.cp !== undefined || against)) {
-    const cp = (after.cp ?? 0) * sign;
-    return cp > 999 ? "inaccuracy" : cp > 700 ? "mistake" : "blunder";
-  }
-  return null;
-}
-
-function gameAccuracy(scores, startWhite) {
-  const wins = scores.map(winPercent);
-  const size = clamp(Math.floor((wins.length - 1) / 10), 2, 8);
-  const windows = Array.from({ length: Math.max(0, Math.min(size, wins.length) - 2) }, () => wins.slice(0, size));
-  for (let i = 0; i === 0 || i + size <= wins.length; i++) windows.push(wins.slice(i, i + size));
-  const weights = windows.map((values) => {
-    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-    const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
-    return clamp(Math.sqrt(variance), 0.5, 12);
-  });
-  const sides = { white: [], black: [] };
-  for (let i = 0; i + 1 < wins.length; i++) {
-    const white = (i % 2 === 0) === startWhite;
-    const [before, after] = white ? [wins[i], wins[i + 1]] : [wins[i + 1], wins[i]];
-    const accuracy = after >= before ? 100 :
-      clamp(103.1668100711649 * Math.exp(-0.04354415386753951 * (before - after)) - 2.166924740191411, 0, 100);
-    sides[white ? "white" : "black"].push([accuracy, weights[i]]);
-  }
-  const result = {};
-  for (const [side, moves] of Object.entries(sides)) {
-    if (!moves.length) continue;
-    const weighted = moves.reduce((sum, [a, w]) => sum + a * w, 0) / moves.reduce((sum, [, w]) => sum + w, 0);
-    const harmonic = moves.length / moves.reduce((sum, [a]) => sum + 1 / a, 0);
-    result[side] = Math.round((weighted + harmonic) / 2);
-  }
-  return result;
-}
-
 function historyFor(game) {
   if (!game || !broadcastApi) return null;
   if (state.history?.game === game) return state.history.plies;
@@ -238,6 +166,7 @@ function gamePgn(game) {
     if (value && value !== "?") tags.push([name, value]);
   }
   if (game.starting_fen) tags.push(["SetUp", "1"], ["FEN", game.starting_fen]);
+  if (game.variant && game.variant !== "standard") tags.push(["Variant", game.variant]);
   tags.push(["Annotator", "Flagfall"]);
 
   const tokens = [];
@@ -279,9 +208,19 @@ function downloadPgn() {
   if (!game?.moves?.length) return;
   const slug = (name) => String(name ?? "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
   const name = [game.white, game.black].map(slug).filter(Boolean).join("-") || "game";
-  const url = URL.createObjectURL(new Blob([gamePgn(game)], { type: "application/x-chess-pgn" }));
-  el("a", { href: url, download: `${name}.pgn` }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadText(gamePgn(game), `${name}.pgn`);
+}
+
+function analyseGame() {
+  const game = state.games.get(state.selectedId);
+  if (!game?.moves?.length || (game.public_game && game.result === "*")) return;
+  try {
+    sessionStorage.setItem(studyTransferKey, JSON.stringify({ pgn: gamePgn(game), ply: state.ply ?? game.moves.length }));
+    location.assign("/analysis/#watch-game");
+  } catch {
+    downloadPgn();
+    announce("The game PGN was downloaded. Open it in Analysis.");
+  }
 }
 
 /* Rendering */
@@ -317,11 +256,12 @@ function renderPlayers(game) {
     const toMove = game.result === "*" && turn === side.color;
     const ahead = side.color === "w" ? balance : -balance;
     node.dataset.toMove = String(toMove);
+    node.dataset.side = side.key;
     node.dataset.low = String(text !== null && seconds < LOW_TIME_SECONDS);
     node.replaceChildren(
       el(
         "span",
-        { class: "player-name" },
+        { class: "player-name", title: game[side.key] || side.label },
         el("span", { class: "sr-only", text: `${side.label}${toMove ? ", to move" : ""}: ` }),
         title && title !== "?" ? el("span", { class: "player-meta", text: `${title} ` }) : "",
         game[side.key] || side.label,
@@ -504,7 +444,7 @@ function patchMoves(list, game, kinds, current) {
   const known = movesKey?.key === key && movesKey.moves.every((san, index) => san === game.moves[index]);
   if (!known || movesKey.moves.length > game.moves.length) {
     list.replaceChildren();
-    movesKey = { key, moves: [], kinds: [], buttons: [], rows: [], current: -1 };
+    movesKey = { key, moves: [], kinds: [], buttons: [], rows: [], current: null };
   }
   const offset = game.starting_turn === "black" ? 1 : 0;
   game.moves.forEach((san, index) => {
@@ -513,7 +453,7 @@ function patchMoves(list, game, kinds, current) {
       movesKey.kinds[index] = kinds[index];
       return;
     }
-    const button = el("button", { class: "mv", type: "button", "data-ply": index + 1 });
+    const button = el("button", { class: "mv", type: "button", "data-ply": index + 1, tabindex: -1 });
     fillMove(button, san, kinds[index]);
     const row = Math.floor((index + offset) / 2);
     if (!movesKey.rows[row]) {
@@ -527,8 +467,13 @@ function patchMoves(list, game, kinds, current) {
     movesKey.buttons.push(button);
   });
   if (movesKey.current !== current) {
-    movesKey.buttons[movesKey.current]?.removeAttribute("aria-current");
+    const old = movesKey.buttons[movesKey.current] ?? movesKey.buttons[0];
+    old.tabIndex = -1;
+    old.removeAttribute("aria-current");
     movesKey.buttons[current]?.setAttribute("aria-current", "true");
+    const next = movesKey.buttons[current] ?? movesKey.buttons[0];
+    next.tabIndex = 0;
+    if (list.contains(document.activeElement)) next.focus({ preventScroll: true });
     movesKey.current = current;
   }
 }
@@ -551,7 +496,7 @@ function queueMoveScroll() {
       }
       return;
     }
-    const node = list.querySelector('[aria-current="true"]');
+    const node = list.querySelector('[tabindex="0"]');
     if (node && (node.offsetTop < list.scrollTop || node.offsetTop + node.offsetHeight > list.scrollTop + list.clientHeight)) {
       list.scrollTop = node.offsetTop - list.clientHeight / 2;
     }
@@ -564,10 +509,12 @@ function renderMoves(game, switched) {
   const moves = game?.moves ?? [];
   const live = state.ply === null;
   if (switched) followMoves = true;
-  $("move-nav").hidden = !moves.length;
-  $("move-prev").disabled = (state.ply ?? moves.length) <= 0;
-  $("move-next").disabled = live;
-  $("move-live").hidden = live;
+  $("move-actions").hidden = $("move-nav").hidden = !moves.length;
+  $("analyse-game").hidden = !moves.length || (game.public_game && game.result === "*");
+  boardView.renderStepper(state.ply ?? moves.length, moves.length);
+  const returnLive = !live && game?.result === "*";
+  $("move-live").textContent = returnLive ? "Live" : "";
+  $("move-live").setAttribute("aria-label", returnLive ? "Live: latest position" : "Latest position");
 
   if (!moves.length) {
     movesKey = null;
@@ -790,6 +737,7 @@ async function review(ply) {
   const id = state.selectedId;
   const count = state.games.get(id)?.moves?.length ?? 0;
   if (!count || ply === null || ply >= count) {
+    if (state.ply !== null) announce("Showing the latest position.");
     leaveReview();
     renderGame(false);
     return;
@@ -815,12 +763,15 @@ async function review(ply) {
 function renderGame(switched = false) {
   const game = state.games.get(state.selectedId) ?? null;
   const view = viewedGame();
-  const round = state.context.round || (game?.round && game.round !== "?" ? `round ${game.round}` : "");
-  $("game-title").textContent = game
+  const round = state.context.round || (game?.round && game.round !== "?" ? `Round ${game.round}` : "");
+  $("round-name").textContent = round;
+  const title = $("game-title");
+  title.hidden = Boolean(game);
+  const titleText = game
     ? `${game.white || "White"} v ${game.black || "Black"}`
     : state.context.emptyTitle ?? "Waiting for a game";
+  if (title.textContent !== titleText) title.textContent = titleText;
   document.title = game ? `Flagfall: ${game.white} v ${game.black}${round ? `, ${round}` : ""}` : "Flagfall";
-  if (game && round) $("game-title").append(el("span", { class: "sr-only", text: `, ${round}` }));
   boardView.render(view);
   renderPlayers(view);
   renderEval(view);
@@ -843,32 +794,23 @@ function renderGames() {
   );
   $("games").hidden = games.length < 2 && !(browseMode && state.context.round);
   $("follow").hidden = !state.pinned;
-  if (browseMode) {
-    renderRoundGames(games);
-    return;
-  }
-  $("game-list").replaceChildren(
-    ...games.map((game) => {
+  const list = $("game-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
+  const tabStop = games.some((game) => game.id === focused) ? focused : state.selectedId;
+  const previous = list.querySelector('[aria-pressed="true"]')?.dataset.id;
+  const top = list.scrollTop;
+  if (browseMode) list.dataset.mode = "round";
+  list.replaceChildren(...games.map((game, index) => {
+    const props = { type: "button", "data-id": game.id, tabindex: game.id === tabStop ? 0 : -1,
+      "aria-pressed": String(game.id === state.selectedId) };
+    if (!browseMode) {
       const live = game.result === "*";
-      const button = el(
-        "button",
-        { type: "button", "aria-pressed": String(game.id === state.selectedId), "data-id": game.id },
+      return el("li", {}, el("button", props,
         el("span", { text: `${game.white || "White"} v ${game.black || "Black"}` }),
         el("span", { class: "g-state", "data-live": String(live), text: live ? "Live" : game.result }),
         el("span", { class: "g-round", text: game.round ? `Round ${game.round}` : "Round unknown" }),
-      );
-      return el("li", {}, button);
-    }),
-  );
-}
-
-function renderRoundGames(games) {
-  const list = $("game-list");
-  list.dataset.mode = "round";
-  const focused = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
-  const tabStop = games.some((game) => game.id === focused) ? focused : state.selectedId;
-  const top = list.scrollTop;
-  list.replaceChildren(...games.map((game, index) => {
+      ));
+    }
     const live = game.result === "*" && Boolean(game.moves.length);
     const turn = game.fen.split(" ")[1] === "b" ? "black" : "white";
     const result = live ? "Live" : game.result === "*" ? "Not started" : game.result;
@@ -879,16 +821,20 @@ function renderRoundGames(games) {
     el("span", { class: "table-name", text: [game.titles[side], game[side]].filter(Boolean).join(" ") }),
     el("span", { text: live ? formatClock(game.clocks[side]) : null, "aria-hidden": "true" })));
     const button = el("button", {
-      type: "button", "data-id": game.id, tabindex: game.id === tabStop ? 0 : -1,
+      ...props,
       "aria-label": `Board ${index + 1}: ${game.white} v ${game.black}, ${result}`,
-      "aria-pressed": String(game.id === state.selectedId),
     }, el("span", { class: "table-number", text: index + 1 }), el("span", { class: "table-players" }, ...players),
     el("span", { class: "g-state", "data-live": String(live), text: result }));
     return el("li", {}, button);
   }));
   if (!games.length && state.context.round) list.append(el("li", { class: "lines-empty", text: "Pairings haven't been published yet." }));
   list.scrollTop = top;
-  if (focused) [...list.querySelectorAll("button")].find((button) => button.dataset.id === focused)?.focus({ preventScroll: true });
+  const active = list.querySelector('[tabindex="0"]');
+  if (focused) active?.focus({ preventScroll: true });
+  if (active && previous !== state.selectedId && !focused &&
+      (active.offsetTop < top || active.offsetTop + active.offsetHeight > top + list.clientHeight)) {
+    list.scrollTop = active.offsetTop - (list.clientHeight - active.offsetHeight) / 2;
+  }
 }
 
 function renderLink() {
@@ -1311,10 +1257,12 @@ $("moves").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-ply]");
   if (button) review(Number(button.dataset.ply));
 });
+$("move-first").addEventListener("click", () => review(0));
 $("move-prev").addEventListener("click", () => step(-1));
 $("move-next").addEventListener("click", () => step(1));
 $("move-live").addEventListener("click", () => review(null));
 $("pgn-download").addEventListener("click", downloadPgn);
+$("analyse-game").addEventListener("click", analyseGame);
 $("analysis-sources").addEventListener("change", () => {
   disabledSources = sourceInputs.filter(({ checked }) => !checked).map(({ value }) => value);
   localStorage.setItem(sourcePreference, disabledSources.join(","));
@@ -1342,8 +1290,8 @@ $("phase-accuracy").addEventListener("toggle", async (event) => {
   renderMoves(state.games.get(state.selectedId), false);
 });
 document.addEventListener("keydown", (event) => {
-  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey ||
-      $("event-dialog")?.open || event.target.closest("input, select, textarea")) return;
+  if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+      $("event-dialog")?.open || event.target.closest("input, select, textarea, [contenteditable]")) return;
   event.preventDefault();
   step(event.key === "ArrowLeft" ? -1 : 1);
 });
@@ -1354,17 +1302,20 @@ $("game-list").addEventListener("click", (event) => {
   select(button.dataset.id, { pinned: !browseMode });
   if (browseMode) {
     loadBroadcasts().then(({ choose }) => choose(state.games.get(state.selectedId), true));
-    if (matchMedia("(max-width: 880px)").matches) $("game-title").focus();
   } else if (mirror.active) broadcastApi?.choose(viewedGame(), false, true);
+  if (matchMedia("(max-width: 800px)").matches) {
+    $("event-switch").focus({ preventScroll: true });
+    $("event-switch").scrollIntoView({ block: "start" });
+  }
 });
 
 $("game-list").addEventListener("focusin", (event) => {
-  if (!browseMode || !event.target.matches("button[data-id]")) return;
+  if (!event.target.matches("button[data-id]")) return;
   for (const button of $("game-list").querySelectorAll("button")) button.tabIndex = button === event.target ? 0 : -1;
 });
 
 $("game-list").addEventListener("keydown", (event) => {
-  if (!browseMode || !event.target.matches("button[data-id]")) return;
+  if (!event.target.matches("button[data-id]") || event.ctrlKey || event.altKey || event.metaKey) return;
   const rows = [...$("game-list").querySelectorAll("button[data-id]")];
   const index = rows.indexOf(event.target);
   let next;
@@ -1376,7 +1327,7 @@ $("game-list").addEventListener("keydown", (event) => {
     const letter = event.key.toLocaleLowerCase();
     next = [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find(({ dataset }) => {
       const game = state.games.get(dataset.id);
-      return [game.white, game.black].some((name) => name.toLocaleLowerCase().startsWith(letter));
+      return [game.white, game.black].some((name) => name?.toLocaleLowerCase().startsWith(letter));
     });
   }
   if (next) {
