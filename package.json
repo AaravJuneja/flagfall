@@ -1,6 +1,7 @@
 {
   "name": "flagfall",
   "private": true,
+  "packageManager": "bun@1.5.0",
   "scripts": {
     "build": "bun build browser/broadcast-data.js browser/analysis.js --target=browser --format=esm --minify --outdir=web/assets --external '/assets/*'",
     "dev": "cf dev",
@@ -10,8 +11,8 @@
     "chessops": "0.15.2"
   },
   "devDependencies": {
-    "cf": "1.1.0",
-    "wrangler": "4.173.1"
+    "cf": "1.2.0",
+    "wrangler": "4.176.0"
   },
   "type": "module"
 }
