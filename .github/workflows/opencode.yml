@@ -21,9 +21,16 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e # v1.1.0
+      - name: Install OpenCode V2
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/opencode-linux-x64.tar.gz"
+          curl -fsSL -o "$archive" https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz
+          printf '%s  %s\n' df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170 "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" opencode
+      - name: Ask OpenCode
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           OPENCODE_DISABLE_PROJECT_CONFIG: '1'
           OPENCODE_DISABLE_EXTERNAL_SKILLS: '1'
           OPENCODE_CONFIG_CONTENT: >-
@@ -35,9 +42,19 @@ jobs:
               {"action":"glob","resource":"*","effect":"allow"},
               {"action":"grep","resource":"*","effect":"allow"}
             ]}
-        with:
-          runtime: v2
-          model: opencode/deepseek-v4.1-flash-free
-          use-bundled-toolkit: false
-          use-github-token: true
-          timeout-minutes: 5
+        run: |
+          prompt=$(jq -er '.comment | "Question about \(.path):\n\(.body | sub("^/(opencode|oc) +"; ""))"' "$GITHUB_EVENT_PATH")
+          "$RUNNER_TEMP/opencode" run --standalone --format json --model opencode/deepseek-v4.1-flash-free -- "$prompt" > "$RUNNER_TEMP/opencode.jsonl"
+      - name: Reply in the pull request thread
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          reply_path=$(jq -er '"pulls/\(.pull_request.number)/comments/\(.comment.in_reply_to_id // .comment.id)/replies"' "$GITHUB_EVENT_PATH")
+          jq -ces '
+            if any(.[]; .type == "error") then error("OpenCode reported an error") else
+              [.[] | select(.type == "text" and .part.type == "text") | .part.text]
+              | join("") | select(test("\\S")) | {body: .}
+            end
+          ' "$RUNNER_TEMP/opencode.jsonl" |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/$reply_path" --input - >/dev/null
