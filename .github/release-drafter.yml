@@ -1,0 +1,11 @@
+name-template: Flagfall release notes
+tag-prefix: flagfall-notes-
+tag-template: flagfall-notes-next
+latest: false
+include-commits: true
+exclude-contributors:
+  - github-actions[bot]
+template: |
+  ## What's changed
+
+  $CHANGES

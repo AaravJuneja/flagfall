@@ -1,0 +1,43 @@
+name: OpenCode
+
+on:
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  reply:
+    if: >-
+      github.event.comment.user.login == github.repository_owner &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (startsWith(github.event.comment.body, '/opencode ') || startsWith(github.event.comment.body, '/oc '))
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dceoy/opencode-action@cda16d479232f0998a3046425dc43747f1c4c66e # v1.1.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENCODE_DISABLE_PROJECT_CONFIG: '1'
+          OPENCODE_DISABLE_EXTERNAL_SKILLS: '1'
+          OPENCODE_CONFIG_CONTENT: >-
+            {"permissions":[
+              {"action":"*","resource":"*","effect":"deny"},
+              {"action":"read","resource":"*","effect":"allow"},
+              {"action":"read","resource":"*.env","effect":"deny"},
+              {"action":"read","resource":"*.env.*","effect":"deny"},
+              {"action":"glob","resource":"*","effect":"allow"},
+              {"action":"grep","resource":"*","effect":"allow"}
+            ]}
+        with:
+          runtime: v2
+          model: opencode/deepseek-v4.1-flash-free
+          use-bundled-toolkit: false
+          use-github-token: true
+          timeout-minutes: 5
