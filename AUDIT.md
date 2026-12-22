@@ -1,6 +1,6 @@
 # Flagfall performance and release audit
 
-December 16, 2026. This report separates current local measurements, external feed checks, and historical hosted and CLI benchmarks. The [README](README.md) describes current behavior and setup.
+Updated December 22, 2026. This report separates current local measurements, external feed checks, and historical hosted and CLI benchmarks. The [README](README.md) describes current behavior and setup.
 
 ## Current browser audit
 
@@ -29,6 +29,21 @@ Five fresh Chromium 155 browser contexts per page and build used the same mobile
 | Analysis | Current build | 1.125 s (1.102 to 1.137 s) | 164,042 | 23 |
 
 The current build loads more UI code and a local display font. Watch was 107 ms slower on this fixture and Analysis was 366 ms slower. Both made **zero requests for Stockfish assets** in all cold runs. Stockfish.js 19.0.2 Lite costs another **1,874,331 bytes** before compression when explicitly started or included in offline downloads. Live move and depth delay over public networks is unmeasured.
+
+### Local Adaptive Game Review
+
+The fixture was [Fischer vs. Spassky, 1992 Game 1](https://classicchess.com/events/fischer-spassky-1992/games), played through `50.Qe5` (99 half-moves and 100 positions including the start). The local tests used headless Brave Chromium 159 on a Ryzen 5 4600H with single-threaded Stockfish.js 19.0.2 Lite and 16 MiB hash. For the controlled comparison below, both builds used a 0.2-second five-line scan and a 1-second budget per recheck search. The shipping defaults are now 0.4 seconds and 2 seconds respectively. A direct two-move comparison may need its own search. The [Stockfish MultiPV documentation](https://official-stockfish.github.io/docs/stockfish-wiki/Useful-data.html#elo-cost-of-using-multipv) describes the tradeoff between depth and breadth at a fixed time budget.
+
+| Recheck search | Full first pass | Full review | Confirmed | Rechecked, unconfirmed |
+|---|---:|---:|---:|---:|
+| Five lines (control) | 20.30 s | 47.33 s | 17 | 3 |
+| Two focused lines | 20.30 s | 46.33 s | 16 | 1 |
+
+The focused search reached a higher completed depth at 15 of the 16 positions rechecked by both runs, with a median paired gain of 2.5 plies. The first pass publishes results as positions complete; the first played-move result can appear before the full scan. The time budget makes the set of rechecked positions vary between runs. This single-game comparison measures achieved depth and runtime. Move-label accuracy and comparisons with Lumichess need separate benchmarks.
+
+A separate main-thread CPU profile of the same game used 50 ms scans and 250 ms rechecks. Deferring continuation formatting until a line is used reduced sampled line validation and notation work from 194 ms to 137 ms. The profiles covered 123 and 121 searches respectively; both reviews took about 11.1 seconds. Stockfish search time remained the main cost.
+
+Browser smoke tests verified five playable candidates, a queen blunder with a same-depth comparison, a forced move, cancellation with first-pass results retained, and PGN export and reimport with the original annotations, nested variation, clock, and ending intact. Both 320 px and 1440 px layouts fit without horizontal overflow.
 
 ### Watch continuity
 

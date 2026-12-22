@@ -190,6 +190,48 @@
               <button class="quiet" id="library-download" type="button" disabled>Download library PGN</button>
               <p class="study-help" id="library-status" role="status"></p>
             </div>
+            <div class="study-controls study-collection">
+              <h3>Public games and players</h3>
+              <form class="study-controls" id="public-games-form">
+                <label>Games from <select id="public-games-provider"><option value="lichess">Lichess finished games</option>
+                  <option value="chesscom">Chess.com (monthly archive)</option></select></label>
+                <label>Public username <input id="public-games-user" required pattern="[a-zA-Z0-9_\-]+" spellcheck="false"></label>
+                <label id="public-games-month-row" hidden>Archive month <input type="month" id="public-games-month"></label>
+                <div id="public-games-dates" class="study-row">
+                  <label>From (optional) <input type="date" id="public-games-since"></label>
+                  <label>To (optional) <input type="date" id="public-games-until"></label>
+                </div>
+                <div class="study-row">
+                  <button class="quiet browser-engine-button" id="public-games-button" type="submit">Find games</button>
+                  <button class="quiet" id="public-games-cancel" type="button" hidden>Stop import</button>
+                </div>
+                <p class="study-help" id="public-games-status" role="status"></p>
+              </form>
+              <form class="study-controls" id="public-study-form">
+                <label>Public Lichess study or chapter <input id="public-study-url" required placeholder="https://lichess.org/study/…" spellcheck="false"></label>
+                <div class="study-row">
+                  <button class="quiet" id="public-study-button" type="submit">Load study PGN</button>
+                  <button class="quiet" id="public-study-cancel" type="button" hidden>Stop study import</button>
+                </div>
+                <p class="study-help" id="public-study-status" role="status"></p>
+              </form>
+              <form class="study-controls" id="fide-form">
+                <label>FIDE player <input id="fide-query" required placeholder="Name or FIDE ID"></label>
+                <button class="quiet" id="fide-button" type="submit">Look up rating</button>
+                <p class="study-help" id="fide-status" role="status"></p>
+                <ul class="opening-matches" id="fide-results"></ul>
+              </form>
+            </div>
+            <div class="study-controls study-collection">
+              <h3>Offline downloads</h3>
+              <p class="study-help">Keep the board, opening names and local drills available without a connection.</p>
+              <label class="study-check"><input type="checkbox" id="offline-include-engine"> Include Stockfish (1.9 MB)</label>
+              <div class="study-row">
+                <button class="quiet browser-engine-button" id="offline-download" type="button">Download Analysis for offline use</button>
+                <button class="quiet" id="offline-remove" type="button" hidden>Remove download</button>
+              </div>
+              <p class="study-help" id="offline-status" role="status"></p>
+            </div>
           </details>
 
           <details class="study-details">
@@ -223,7 +265,7 @@
           </details>
 
           <details class="study-details" id="study-openings">
-            <summary>Opening names</summary>
+            <summary>Openings and endgames</summary>
             <div class="study-controls">
               <p id="opening-position" role="status"></p>
               <label>Find an opening <input type="search" id="opening-search" placeholder="Name or ECO code"></label>
@@ -231,11 +273,8 @@
               <ul id="opening-matches" class="opening-matches"></ul>
               <a href="https://github.com/lichess-org/chess-openings">Lichess opening names (CC0)</a>
             </div>
-          </details>
-
-          <details class="study-details">
-            <summary>Opening stats and endgames</summary>
-            <div class="study-controls">
+            <div class="study-controls study-collection">
+              <h3>Game database and tablebases</h3>
               <p class="study-help">These lookups send the current position to Lichess.</p>
               <form class="study-controls" id="opening-moves-form">
                 <label>Game database <select id="explorer-source"><option value="masters">Masters</option>
@@ -256,41 +295,47 @@
           </details>
 
           <details class="study-details">
-            <summary>Public games and players</summary>
-            <form class="study-controls" id="public-games-form">
-              <label>Games from <select id="public-games-provider"><option value="lichess">Lichess finished games</option>
-                <option value="chesscom">Chess.com (monthly archive)</option></select></label>
-              <label>Public username <input id="public-games-user" required pattern="[a-zA-Z0-9_\-]+" spellcheck="false"></label>
-              <label id="public-games-month-row" hidden>Archive month <input type="month" id="public-games-month"></label>
-              <div id="public-games-dates" class="study-row">
-                <label>From (optional) <input type="date" id="public-games-since"></label>
-                <label>To (optional) <input type="date" id="public-games-until"></label>
-              </div>
-              <div class="study-row">
-                <button class="quiet browser-engine-button" id="public-games-button" type="submit">Find games</button>
-                <button class="quiet" id="public-games-cancel" type="button" hidden>Stop import</button>
-              </div>
-              <p class="study-help" id="public-games-status" role="status"></p>
-            </form>
-            <form class="study-controls study-collection" id="public-study-form">
-              <label>Public Lichess study or chapter <input id="public-study-url" required placeholder="https://lichess.org/study/…" spellcheck="false"></label>
-              <div class="study-row">
-                <button class="quiet" id="public-study-button" type="submit">Load study PGN</button>
-                <button class="quiet" id="public-study-cancel" type="button" hidden>Stop study import</button>
-              </div>
-              <p class="study-help" id="public-study-status" role="status"></p>
-            </form>
-            <form class="study-controls study-collection" id="fide-form">
-              <label>FIDE player <input id="fide-query" required placeholder="Name or FIDE ID"></label>
-              <button class="quiet" id="fide-button" type="submit">Look up rating</button>
-              <p class="study-help" id="fide-status" role="status"></p>
-              <ul class="opening-matches" id="fide-results"></ul>
-            </form>
-          </details>
-
-          <details class="study-details">
-            <summary>Solo practice</summary>
+            <summary>Review and practice</summary>
             <div class="study-controls">
+              <h3>Game review</h3>
+              <p class="study-help">Adaptive finds up to five candidates, then searches the top two and the played move more deeply at key positions. Choose a target depth for a longer full review. Stop either mode to keep your results so far.</p>
+              <label>Review mode
+                <select id="game-review-mode">
+                  <option value="adaptive" selected>Adaptive</option>
+                  <option value="depth">Every position at target depth</option>
+                </select>
+              </label>
+              <div class="study-row review-limits">
+                 <label>First pass (s/position)
+                   <input id="game-review-time" type="number" min="0.001" max="9007199254740" step="0.001" value="0.4" required>
+                 </label>
+                 <label>Recheck (s/search)
+                   <input id="game-review-recheck-time" type="number" min="0.001" max="9007199254740" step="0.001" value="2" required>
+                 </label>
+                 <label hidden>Target depth
+                  <input id="game-review-depth" type="number" min="1" max="246" value="32" required>
+                </label>
+              </div>
+              <button class="quiet browser-engine-button" id="game-review-run" type="button" disabled>Review this line</button>
+              <progress id="game-review-progress" aria-label="Game review progress" hidden></progress>
+              <p class="study-help" id="game-review-status" role="status"></p>
+              <p class="study-help" id="review-position-eval"></p>
+              <p id="game-review-accuracy" class="study-help"></p>
+              <figure id="game-review-graph" hidden>
+                <svg viewBox="0 0 300 72" role="img" aria-label="Stockfish evaluation across the line, above the centre for White and below for Black">
+                  <path d="M0 36H300" class="review-midline"/>
+                  <path class="review-line" fill="none"/>
+                </svg>
+                <figcaption class="study-help">Engine estimate, from White's point of view.</figcaption>
+              </figure>
+              <section id="game-review-summary" hidden>
+                <h3>Turning points</h3>
+                <ol id="game-review-moments" class="review-moments"></ol>
+              </section>
+              <div id="game-review-decision" class="review-decision" hidden></div>
+            </div>
+            <div class="study-controls study-collection">
+              <h3>Solo practice</h3>
               <div class="study-row">
                 <button type="button" class="quiet browser-engine-button" id="puzzle-next">Next mate drill</button>
                 <button type="button" class="quiet" id="puzzle-reviewed" disabled>Practise a reviewed position</button>
@@ -315,45 +360,6 @@
               </label>
               <button type="button" class="quiet" id="endgame-practise">Play this endgame as White</button>
               <button type="button" class="quiet" id="coordinate-start">Train board coordinates</button>
-            </div>
-          </details>
-
-          <details class="study-details">
-            <summary>Game review</summary>
-            <div class="study-controls">
-              <p class="study-help">See where the game turned. Stockfish checks each position on the selected line in this browser.</p>
-              <label>Seconds per position
-                <input id="game-review-time" type="number" min="0.001" max="9007199254740" step="0.001" value="0.5" required>
-              </label>
-              <button class="quiet browser-engine-button" id="game-review-run" type="button" disabled>Review this line</button>
-              <progress id="game-review-progress" aria-label="Game review progress" hidden></progress>
-              <p class="study-help" id="game-review-status" role="status"></p>
-              <p class="study-help" id="review-position-eval"></p>
-              <p id="game-review-accuracy" class="study-help"></p>
-              <figure id="game-review-graph" hidden>
-                <svg viewBox="0 0 300 72" role="img" aria-label="Stockfish evaluation across the line, above the centre for White and below for Black">
-                  <path d="M0 36H300" class="review-midline"/>
-                  <path class="review-line" fill="none"/>
-                </svg>
-                <figcaption class="study-help">Engine estimate, from White's point of view.</figcaption>
-              </figure>
-              <section id="game-review-summary" hidden>
-                <h3>Turning points</h3>
-                <ol id="game-review-moments" class="review-moments"></ol>
-              </section>
-            </div>
-          </details>
-
-          <details class="study-details">
-            <summary>Offline downloads</summary>
-            <div class="study-controls">
-              <p class="study-help">Keep the board, opening names and local drills available without a connection.</p>
-              <label class="study-check"><input type="checkbox" id="offline-include-engine"> Include Stockfish (1.9 MB)</label>
-              <div class="study-row">
-                <button class="quiet browser-engine-button" id="offline-download" type="button">Download Analysis for offline use</button>
-                <button class="quiet" id="offline-remove" type="button" hidden>Remove download</button>
-              </div>
-              <p class="study-help" id="offline-status" role="status"></p>
             </div>
           </details>
 

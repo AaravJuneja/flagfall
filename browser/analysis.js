@@ -8,6 +8,7 @@ import { createBoard, displayEval, el, showEngineLimits, whiteShare } from "/ass
 import { connectRelay } from "/assets/relay.js";
 import { studyTransferKey } from "/assets/study-transfer.js";
 import { createBrowserEngine } from "./browser-engine.js";
+import { REVIEW_LABELS } from "./review-evidence.js";
 import { addNode, gameTitle, moveEntry, readPgn, studyTree, writeStudy } from "./study-pgn.js";
 import { setupStudyFiles } from "./study-files.js";
 import { setupGameReview } from "./study-review.js";
@@ -175,6 +176,20 @@ function renderPosition() {
 let renderedMoveLine;
 let moveButtons;
 let activeMove;
+let reviewVariation;
+
+function renderReviewGlyph(button, node) {
+  const kind = node.reviewDecision?.kind;
+  const label = REVIEW_LABELS[kind];
+  const glyph = button.querySelector(".mv-glyph");
+  if (label?.glyph) {
+    const mark = glyph ?? el("span", { class: "mv-glyph" });
+    mark.dataset.kind = kind;
+    mark.textContent = label.glyph;
+    mark.title = label.name;
+    if (!glyph) button.append(mark);
+  } else glyph?.remove();
+}
 
 function buildMoveRows(list) {
   moveButtons = [null];
@@ -195,15 +210,18 @@ function buildMoveRows(list) {
       class: "mv", type: "button", "data-ply": index, "data-node": entry.id, tabindex: -1,
       "aria-label": `${notation} ${entry.san}`, text: entry.san,
     });
+    renderReviewGlyph(button, entry);
     moveButtons.push(button);
     row.append(button);
     for (const other of parent.children) {
       if (other === entry) continue;
       const label = `${notation} ${other.san}`;
-      variations.push(el("button", {
+      const variation = el("button", {
         class: "mv", type: "button", "data-ply": index, "data-node": other.id,
         "aria-label": `Switch to ${label}`, text: label,
-      }));
+      });
+      renderReviewGlyph(variation, other);
+      variations.push(variation);
     }
   }
   const fragment = document.createDocumentFragment();
@@ -300,9 +318,16 @@ function renderEngine() {
   if (browserNotice.textContent !== notice) browserNotice.textContent = notice;
   browserNotice.hidden = !notice;
   $("browser-engine-clear").disabled = !browserRequest;
-  $("review-position-eval").textContent = viewed().review && !opponent && !puzzle ?
-    `Game review: ${displayEval(viewed().review.eval)}${viewed().review.depth ? ` at depth ${viewed().review.depth}` : ""}.` : "";
+  renderReviewPosition();
   review.showAvailability(entries.length > 1 && supportsEngine() && !opponent && !puzzle && !coordinates);
+}
+
+function renderReviewPosition() {
+  const node = viewed();
+  const evaluation = !opponent && !puzzle && !coordinates && node.review;
+  $("review-position-eval").textContent = evaluation ?
+    `Position: ${displayEval(evaluation.eval)}${evaluation.depth ? ` at depth ${evaluation.depth}` : ""}.` : "";
+  review.showDecision(node.reviewDecision ?? (reviewVariation?.branch.has(node) ? reviewVariation.node.reviewDecision : undefined));
 }
 
 function positionRequest() {
@@ -1023,19 +1048,31 @@ const files = setupStudyFiles({
 });
 const review = setupGameReview({
   getLine: () => entries.length > 1 && supportsEngine() ? { fen: startingFen, entries: entries.slice() } : null,
-  goTo(entry) {
+  goTo(entry) { if (nodes[entry.id] === entry) goToStudyNode(entry); },
+  playLine(decision, { moves }) {
+    const { entry } = decision;
     if (nodes[entry.id] !== entry) return;
-    const line = [entry];
-    for (let child = entry; child.parent !== undefined;) {
-      const parent = nodes[child.parent];
+    let parent = entry;
+    const branch = new Set();
+    for (const uci of moves) {
+      const move = moveEntry(parent.position, parseUci(uci), chess960);
+      if (!move) break;
+      const child = parent.children.find((node) => node.uci === move.uci) ?? addNode(nodes, parent, move);
       parent.preferred = child;
-      line.push(parent);
-      child = parent;
+      branch.add(child);
+      parent = child;
     }
-    entries = line.reverse();
-    const index = entries.length - 1;
-    for (let child = entry.preferred ?? entry.children[0]; child; child = child.preferred ?? child.children[0]) entries.push(child);
-    showPly(index);
+    const [first] = branch;
+    if (!first) return;
+    reviewVariation = { node: decision.node, branch };
+    goToStudyNode(first);
+    focusBoard();
+  },
+  onDecision(node) {
+    if (!node) reviewVariation = undefined;
+    const selector = node ? `button[data-node="${node.id}"]` : "button[data-node]";
+    for (const button of $("moves").querySelectorAll(selector)) renderReviewGlyph(button, nodes[Number(button.dataset.node)]);
+    if (!node || node === viewed() || node === reviewVariation?.node) renderReviewPosition();
   },
   onState: syncBrowserEngine,
   onMoments(moments) {
@@ -1051,6 +1088,21 @@ const review = setupGameReview({
   },
   hash: recommended.hash,
 });
+
+function goToStudyNode(entry) {
+  const line = [entry];
+  for (let child = entry; child.parent !== undefined;) {
+    const parent = nodes[child.parent];
+    parent.preferred = child;
+    line.push(parent);
+    child = parent;
+  }
+  entries = line.reverse();
+  const index = entries.length - 1;
+  for (let child = entry.preferred ?? entry.children[0]; child; child = child.preferred ?? child.children[0]) entries.push(child);
+  showPly(index);
+}
+
 const showOpening = setupOpeningIndex({
   path: () => supportsEngine() ? entries.slice(0, ply + 1).reverse() : null,
   loadStudy,

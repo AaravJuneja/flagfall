@@ -1,6 +1,6 @@
 import { makeSan } from "chessops/san";
 import { parseUci } from "chessops/util";
-import { formatLine } from "./engine-lines.js";
+import { formatLine, formatReviewLine } from "./engine-lines.js";
 
 const workerUrl = "/assets/stockfish/19.0.2/stockfish-19-lite-single.js";
 
@@ -15,12 +15,14 @@ function candidateCount(position, limit) {
   return count;
 }
 
-function browserLine(position, depth, line) {
+function browserLine(position, depth, line, includeMoves) {
   const white = position.turn === "white";
   const score = Number(line.score) * (white ? 1 : -1);
-  const parsed = formatLine(position, { moves: line.moves, [line.kind]: score }, depth);
+  const format = includeMoves ? formatReviewLine : formatLine;
+  const parsed = format(position, { moves: line.moves, [line.kind]: score }, depth);
   const wdl = line.wdl && (white ? line.wdl : line.wdl.slice().reverse());
-  return parsed && { ...parsed, wdl };
+  if (parsed) parsed.wdl = wdl;
+  return parsed;
 }
 
 export function createBrowserEngine({ onUpdate, onError }) {
@@ -48,14 +50,14 @@ export function createBrowserEngine({ onUpdate, onError }) {
   }
 
   function search() {
-    if (!ready || active) return;
+    if (closed || !ready || active) return;
     if (clearRequested) {
       send("setoption name Clear Hash");
       clearRequested = false;
     }
     if (!requested) return;
-    const { options, position, fen, moves } = requested;
-    const count = candidateCount(position, options.lines);
+    const { options, position, fen, moves, searchMoves } = requested;
+    const count = searchMoves ? Math.min(searchMoves.length, options.lines) : candidateCount(position, options.lines);
     if (configured !== options) {
       if (configured?.hash !== options.hash) send(`setoption name Hash value ${options.hash}`);
       send(`setoption name MultiPV value ${options.lines}`);
@@ -68,7 +70,8 @@ export function createBrowserEngine({ onUpdate, onError }) {
     active = { request: requested, count, depth: 0, batch: [] };
     send(`position fen ${fen}${moves.length ? ` moves ${moves.join(" ")}` : ""}`);
     const limits = [options.time && `movetime ${Math.round(options.time * 1000)}`, options.depth && `depth ${options.depth}`];
-    send(`go ${limits.filter(Boolean).join(" ") || "infinite"}`);
+    // Stockfish reads all remaining tokens after searchmoves as moves.
+    send(`go ${limits.filter(Boolean).join(" ") || "infinite"}${searchMoves ? ` searchmoves ${searchMoves.join(" ")}` : ""}`);
     onUpdate(requested, "searching");
   }
 
@@ -98,16 +101,20 @@ export function createBrowserEngine({ onUpdate, onError }) {
       const [, rawDepth, rawRank, kind, score, rest, pv] = info;
       const depth = Number(rawDepth);
       const rank = Number(rawRank);
-      if (rank < 1 || rank > active.count || depth < active.depth || /\b(?:upperbound|lowerbound)\b/.test(rest)) return;
-      if (depth > active.depth) {
+      if (rank < 1 || rank > active.count || depth < active.depth) return;
+      if (depth > active.depth || rank === 1) {
         active.depth = depth;
         active.batch = [];
       }
+      if (rank !== active.batch.length + 1 || /\b(?:upperbound|lowerbound)\b/.test(rest)) return;
       const wdl = rest.match(/\bwdl (\d+) (\d+) (\d+)/)?.slice(1).map(Number);
-      active.batch[rank - 1] = { kind, score, moves: pv, wdl };
-      if (active.batch.filter(Boolean).length === active.count) {
-        const lines = active.batch.map((line) => browserLine(active.request.position, depth, line));
-        if (lines.every(Boolean)) onUpdate(active.request, "searching", lines);
+      active.batch.push({ kind, score, moves: pv, wdl });
+      if (active.batch.length === active.count) {
+        const { position, includeMoves } = active.request;
+        const lines = active.batch.map((line) => browserLine(position, depth, line, includeMoves));
+        if (lines.every(Boolean) && new Set(lines.map(({ uci }) => uci)).size === active.count) {
+          onUpdate(active.request, "searching", lines);
+        }
       }
     }
   });

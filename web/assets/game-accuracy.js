@@ -45,7 +45,7 @@ export function judgement(before, after, white) {
   return null;
 }
 
-export function gameAccuracy(scores, startWhite) {
+export function gameAccuracy(scores, startWhite, comparisons = []) {
   const wins = scores.map(winPercent);
   const size = clamp(Math.floor((wins.length - 1) / 10), 2, 8);
   const windows = Array.from({ length: Math.max(0, Math.min(size, wins.length) - 2) }, () => wins.slice(0, size));
@@ -58,7 +58,8 @@ export function gameAccuracy(scores, startWhite) {
   const sides = { white: [], black: [] };
   for (let i = 0; i + 1 < wins.length; i++) {
     const white = (i % 2 === 0) === startWhite;
-    const [before, after] = white ? [wins[i], wins[i + 1]] : [wins[i + 1], wins[i]];
+    const pair = comparisons[i]?.map(winPercent) ?? [wins[i], wins[i + 1]];
+    const [before, after] = white ? pair : [pair[1], pair[0]];
     const accuracy = after >= before ? 100 :
       clamp(103.1668100711649 * Math.exp(-0.04354415386753951 * (before - after)) - 2.166924740191411, 0, 100);
     sides[white ? "white" : "black"].push([accuracy, weights[i]]);

@@ -101,10 +101,32 @@
 .study-notes { margin-top: 12px; border-inline-start: 2px solid var(--brass); padding-inline-start: 10px; font-size: 13px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .study-pocket { padding-inline-start: 12px; margin-top: 6px; font-size: 13px; }
 .pocket-row button[aria-pressed="true"] { color: var(--brass); background: var(--raised); }
-#game-review-graph { width: 100%; }
+.review-limits { width: 100%; align-items: end; }
+.review-limits label { flex: 2; }
+.review-limits label:first-child { flex: 3; }
+#game-review-progress, #game-review-graph, #game-review-summary { width: 100%; }
+#game-review-progress { accent-color: var(--brass); }
 .review-midline { stroke: var(--faint); }
 .review-line { stroke: var(--brass); stroke-width: 2; }
-.review-moments li { padding-block: 5px; border-bottom: 1px solid var(--raised); }
+.review-moments li, .review-decision h4 { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.review-moments li { padding-block: 6px; border-bottom: 1px solid var(--raised); }
+.review-moment-summary { color: var(--muted); font-size: .875rem; text-align: start; }
+.review-decision { display: grid; gap: 8px; width: 100%; padding-inline-start: 10px; border-inline-start: 2px solid var(--brass); }
+.review-decision h4 { font-size: 1rem; }
+.review-decision p { font-size: .875rem; }
+.review-variation p { flex-basis: 100%; text-align: start; }
+.review-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: .8125rem;
+  font-weight: 650;
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 10%, var(--page));
+}
+.review-badge[data-kind="inaccuracy"] { color: var(--brass); }
+.review-badge:is([data-kind="mistake"], [data-kind="miss"]) { color: color-mix(in srgb, var(--brass) 45%, var(--flag)); }
+.review-badge[data-kind="blunder"] { color: var(--flag); }
+.review-badge[data-kind="uncertain"] { color: var(--muted); }
 .opening-matches { width: 100%; max-height: 50svh; overflow: auto; }
 .opening-matches li { padding-block: 4px; border-bottom: 1px solid var(--raised); }
 .opening-matches button { text-align: start; padding-inline: 0; border: 0; color: var(--accent); outline-offset: -3px; }

@@ -2,7 +2,10 @@ import { castlingSide } from "chessops/chess";
 import { INITIAL_FEN, makeFen } from "chessops/fen";
 import { ChildNode, defaultHeaders, makePgn, Node, PgnParser, startingPosition } from "chessops/pgn";
 import { makeSan, parseSan } from "chessops/san";
-import { kingCastlesTo, makeUci } from "chessops/util";
+import { kingCastlesTo, makeUci, parseUci } from "chessops/util";
+import { describeDecision, isTurningPoint, REVIEW_LABELS } from "./review-evidence.js";
+
+const reviewNags = { great: 1, mistake: 2, brilliant: 3, blunder: 4, inaccuracy: 6, forced: 7, only: 8, miss: 2 };
 
 export function gameTitle(headers) {
   const names = [headers.get("White"), headers.get("Black")];
@@ -90,13 +93,43 @@ export function writeStudy(headers, nodes, fen) {
   }
   const moves = new Node();
   const children = [moves];
-  for (const { parent, san, nags, startingComments, comments, review } of nodes.slice(1)) {
+  for (const { parent, san, nags, startingComments, comments, review, reviewDecision } of nodes.slice(1)) {
     const evaluation = review?.eval?.replace(/^#\+/, "#");
-    const notes = evaluation && !comments?.some((comment) => comment.includes("[%eval")) ?
-      [...(comments ?? []), `[%eval ${evaluation}]`] : comments;
-    const child = new ChildNode({ san, nags, startingComments, comments: notes });
+    const notes = [...(comments ?? [])];
+    if (evaluation && !notes.some((comment) => comment.includes("[%eval"))) notes.push(`[%eval ${evaluation}]`);
+    const annotated = isTurningPoint(reviewDecision) || reviewDecision?.basis === "legal";
+    const nag = annotated && reviewNags[reviewDecision.kind];
+    const glyphs = nag && !nags?.some((value) => value >= 1 && value <= 9) ? [...(nags ?? []), nag] : nags;
+    if (annotated && !notes.some((comment) => comment.startsWith("Flagfall review:"))) {
+      notes.push(`Flagfall review: ${REVIEW_LABELS[reviewDecision.kind].name}. ${describeDecision(reviewDecision)}`);
+    }
+    const child = new ChildNode({ san, nags: glyphs, startingComments, comments: notes });
     children[parent].children.push(child);
     children.push(child);
+  }
+  const original = new Set(children);
+  for (const node of nodes) {
+    const decision = node.reviewDecision;
+    if (!isTurningPoint(decision)) continue;
+    const { entry, choice, played, runner, sacrifice } = decision;
+    for (const line of [choice, played, runner, sacrifice?.accepted, sacrifice?.declined]) {
+      if (!line) continue;
+      let parent = children[entry.id];
+      let position = entry.position;
+      for (const uci of line.moves) {
+        const move = moveEntry(position, parseUci(uci));
+        if (!move) break;
+        let child = parent.children.find(({ data }) => data.san === move.san);
+        if (!child) {
+          // Keep the recorded ending. Engine continuations can branch from played moves.
+          if (original.has(parent) && !parent.children.length) break;
+          child = new ChildNode({ san: move.san });
+          parent.children.push(child);
+        }
+        parent = child;
+        position = move.position;
+      }
+    }
   }
   return makePgn({ headers: tags, moves, comments: nodes[0].comments });
 }
