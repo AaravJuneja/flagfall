@@ -1181,7 +1181,11 @@ function connect() {
             mirror.online = status.state !== "publisher_offline";
           });
           showEngineLimits(mirror.online ? engine : null);
-          if (!mirror.games.size && mirror.online) for (const game of retained.values()) onGame({ ...game, _nativeFallback: true });
+          if (!mirror.games.size && (mirror.online || championshipFeed(retained))) {
+            const saved = [...retained.values()].sort((a, b) => roundKey(a.round).localeCompare(roundKey(b.round)));
+            // An offline snapshot only holds the board until Lichess answers.
+            for (const game of mirror.online ? saved : saved.slice(-1)) onGame({ ...game, _nativeFallback: true });
+          }
           return;
         }
         mirror.retained = retained;

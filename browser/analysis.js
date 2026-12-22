@@ -173,8 +173,9 @@ function renderPosition() {
   }
 }
 
-let renderedMoveLine;
-let moveButtons;
+let renderedMoveLine = [];
+let moveRows = [];
+let moveButtons = [null];
 let activeMove;
 let reviewVariation;
 
@@ -192,18 +193,27 @@ function renderReviewGlyph(button, node) {
 }
 
 function buildMoveRows(list) {
-  moveButtons = [null];
-  const rows = [];
-  for (let index = 1; index < entries.length; index++) {
+  // Keep the rows before the line changes. Laying out a long game again on every move is slow.
+  let start = 0;
+  while (start < entries.length && entries[start] === renderedMoveLine[start]) start++;
+  while (moveRows.length && moveRows.at(-1).first >= start - 1) {
+    const { row, first } = moveRows.pop();
+    row.remove();
+    start = Math.min(start, first);
+  }
+  start = Math.max(1, start);
+  moveButtons.length = start;
+  const kept = moveRows.length;
+  for (let index = start; index < entries.length; index++) {
     const parent = entries[index - 1];
     const before = parent.position;
     const white = before.turn === "white";
     if (white || index === 1) {
       const row = el("li", {}, el("span", { class: "no", text: `${before.fullmoves}.` }));
       if (!white) row.append(el("span", { class: "mv", "aria-hidden": "true", text: "…" }));
-      rows.push({ row, variations: [] });
+      moveRows.push({ row, first: index, variations: [] });
     }
-    const { row, variations } = rows.at(-1);
+    const { row, variations } = moveRows.at(-1);
     const entry = entries[index];
     const notation = `${before.fullmoves}${white ? "." : "..."}`;
     const button = el("button", {
@@ -225,13 +235,12 @@ function buildMoveRows(list) {
     }
   }
   const fragment = document.createDocumentFragment();
-  for (const { row, variations } of rows) {
+  for (const { row, variations } of moveRows.slice(kept)) {
     if (variations.length) row.append(el("div", { class: "variation-row", role: "group", "aria-label": "Variations" }, ...variations));
     fragment.append(row);
   }
-  list.replaceChildren(fragment);
+  list.append(fragment);
   renderedMoveLine = entries;
-  activeMove = null;
 }
 
 function renderMoves() {

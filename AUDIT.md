@@ -4,7 +4,7 @@ Updated December 22, 2026. This report separates current local measurements, ext
 
 ## Current browser audit
 
-Flagfall now keeps the existing Analysis move buttons when stepping within a line. Only the selected move and its tab stop change. Switching branches still rebuilds the displayed line. Before the fix, every replay step rebuilt the entire list and forced the browser to lay it out again.
+Flagfall now keeps the existing Analysis move buttons when stepping within a line. Only the selected move and its tab stop change. Playing a move or switching branches rebuilds the list from the point where the line changes and keeps the earlier rows. Before the fix, every replay step rebuilt the entire list and forced the browser to lay it out again.
 
 ### Long PGN replay
 
@@ -15,20 +15,53 @@ The test loaded a synthetic 1,200-ply PGN with alternating legal knight moves an
 | Study build before move-list reuse | 120.7 ms | 120.2 to 133.1 ms | 294.9 ms |
 | Current build | 10.7 ms | 10.1 to 10.9 ms | 13.1 ms |
 
-That is an **11.3× speedup** in this long-game workload. A first load or a branch switch still builds the move list.
+That is an **11.3× speedup** in this long-game workload. A first load still builds the whole move list.
+
+### Playing moves in a long game
+
+The test opened a 1,200-ply PGN on Analysis, went to the end, and played nine moves. Each time covers the synchronous handler and resulting layout with 4× CPU slowdown and a 412 × 823 viewport. Values are medians of seven run medians, with their range. The harness retried three samples taken while other work was competing for the CPU.
+
+| Action | [`97a286c`](https://github.com/AaravJuneja/flagfall/commit/97a286c) | This update |
+|---|---:|---:|
+| Play a move | 200.2 ms (182.7 to 329.5 ms) | 26.0 ms (16.1 to 70.8 ms) |
+| Step one move | 17.2 ms (13.4 to 32.4 ms) | 15.8 ms (11.2 to 29.2 ms) |
+
+Stepping, flipping the board, selecting a square, and opening the game had overlapping ranges, so this update claims no change there. Watch uses the same move-list styles. Switching between the old and new styles within one page over 1,200 Watch steps gave medians of 14.8 and 14.6 ms.
+
+Six random-play sessions compared the updated list with a freshly built one 216 times, including variations and Black-to-move starts, and all matched. An annotated game with nested variations rendered pixel-identically at 1280 and 390 px. In one earlier batch, all five Analysis interaction runs on this update failed because the test could not find the Open PGN button. The next nine runs passed with the same files, and the cause was not found.
 
 ### Cold board load
+
+Seven fresh headless Chromium 161 contexts per page and build compared [`97a286c`](https://github.com/AaravJuneja/flagfall/commit/97a286c) with this update. The Linux kernel shaped a local HTTP/2 server to 150 ms round trips and 1,638 kbit/s, and the server sent responses in the browser's requested priority order. The mobile runs used a 412 × 823 viewport and 4× CPU slowdown. The harness was set to discard any sample taken while other work was competing for the CPU; none in this run met that threshold. Watch received a finished championship game through local fixtures. The round link opened one broadcast round directly. Board ready means pieces, and on Watch the move buttons, are in the DOM; for Analysis, pieces visible also requires their images to have loaded.
+
+| Mobile page | Measure | `97a286c` | This update |
+|---|---|---:|---:|
+| Watch | Board ready | 2.68 s (2.41 to 2.92 s) | 1.76 s (1.65 to 2.14 s) |
+| Watch | LCP | 1.49 s | 1.48 s |
+| Watch | Layout shift | 0.583 | 0.049 |
+| Watch round link | Board ready | 2.96 s (2.88 to 3.12 s) | 2.68 s (2.45 to 4.02 s) |
+| Watch round link | LCP | 1.50 s | 1.52 s |
+| Watch round link | Layout shift | 0.138 | 0.054 |
+| Analysis | Board ready | 1.70 s (1.56 to 1.71 s) | 1.45 s (1.41 to 1.99 s) |
+| Analysis | Pieces visible | 1.95 s (1.82 to 1.97 s) | 1.47 s (1.46 to 1.99 s) |
+| Analysis | LCP | 1.53 s | 1.45 s |
+
+At 1440 × 900 with the same network and CPU slowdown, three runs per build moved Watch's median board-ready time from 2.29 to 1.69 s and its layout shift from 0.234 to 0.084. The round link went from 2.96 to 2.56 s and from 0.179 to 0.078.
+
+The browser now requests the shared scripts, the board texture, and the Analysis pieces alongside the page instead of discovering them one file at a time. Watch reserves space for the player rows before a game arrives. Transfer stayed within 0.3 KB per page. Preloading the scripts without the board texture slowed Watch's LCP by about 0.25 s, so the texture is preloaded too. Preloading the display font or raising the texture's priority delayed the board, so neither shipped. These are local results and exclude Cloudflare, Lichess, and public network latency.
+
+### Earlier study build cold load
 
 Five fresh Chromium 155 browser contexts per page and build used the same mobile emulation and CPU slowdown. The local static server supplied gzip-compressed response bodies where applicable; the browser simulated 150 ms latency and 1,638 kbps down. Watch received a finished Game 13 snapshot over a mocked native WebSocket. Analysis opened unpaired and empty. Watch board-ready means pieces and move buttons are in the DOM; Analysis board-ready means pieces are in the DOM. Encoded bytes count local resource response bodies and omit headers and WebSocket frames. The cold test did not yield usable paint timing, so it is not a Lighthouse comparison.
 
 | Page | Build | Board-ready median (range) | Encoded body bytes | Requests |
 |---|---|---:|---:|---:|
 | Watch | [`7b74f9d`](https://github.com/AaravJuneja/flagfall/commit/7b74f9d) | 1.146 s (1.138 to 1.174 s) | 116,735 | 19 |
-| Watch | Current build | 1.253 s (1.236 to 1.258 s) | 142,353 | 22 |
+| Watch | Study build | 1.253 s (1.236 to 1.258 s) | 142,353 | 22 |
 | Analysis | `7b74f9d` | 0.759 s (0.745 to 0.763 s) | 113,697 | 20 |
-| Analysis | Current build | 1.125 s (1.102 to 1.137 s) | 164,042 | 23 |
+| Analysis | Study build | 1.125 s (1.102 to 1.137 s) | 164,042 | 23 |
 
-The current build loads more UI code and a local display font. Watch was 107 ms slower on this fixture and Analysis was 366 ms slower. Both made **zero requests for Stockfish assets** in all cold runs. Stockfish.js 19.0.2 Lite costs another **1,874,331 bytes** before compression when explicitly started or included in offline downloads. Live move and depth delay over public networks is unmeasured.
+The study build loaded more UI code and a local display font. Watch was 107 ms slower on this fixture and Analysis was 366 ms slower. Both made **zero requests for Stockfish assets** in all cold runs. Stockfish.js 19.0.2 Lite costs another **1,874,331 bytes** before compression when explicitly started or included in offline downloads. Live move and depth delay over public networks is unmeasured.
 
 ### Local Adaptive Game Review
 
@@ -50,6 +83,7 @@ Browser smoke tests verified five playable candidates, a queen blunder with a sa
 - **Anonymous first:** Watch retries metadata and round streams without a login. A first refusal is retried; repeated authorization refusals slow the retries and direct viewers to the official broadcast. On interruption, the last position and replay remain available. Watch does not poll live-round PGN exports. It requests a final snapshot after the round is marked finished.
 - **Real stream checks:** The ongoing Penang Heritage City International Chess Open round returned HTTP `200` anonymously and delivered a PGN with 93 half-moves and 93 clock annotations. A separate browser test with a verified `study:read` token returned HTTP `200` and delivered clock-annotated PGN for the same round. These checks do not establish sustained availability, rate limits, or published-feed latency. No viewer sign-in is required by Flagfall.
 - **Signed-out alternatives:** The [documented Lichess embed](https://lichess.org/developers#embed-broadcast) returned HTTP `200` to a direct request, but the embedded headless-browser attempt encountered an anti-bot challenge. The official page remains the first link-out. [The Week in Chess PGN](https://theweekinchess.com/chessnews/events/world-chess-championship-2026) imported all 13 championship games without parse errors or clock annotations. It is a replay fallback.
+- **Finished events:** Lichess can point a finished event's default round back to Game 1, so the home page showed Round 1 as the latest championship game. Watch now opens the last round once every round is finished. A local build using live Lichess data showed Round 13 and its final position. If the native relay is offline, its saved championship game holds the board until Lichess answers.
 - **Regression tests:** Local Chromium fixtures verified recovery after a metadata or stream failure, repeated denials, no live export, calendar download, replay and handoff, offline Stockfish, and matching native and tablebase priority. Both text and chunked input parsed 1,200 annotated games totaling 2,971,293 bytes.
 
 ## Earlier controlled browser audit

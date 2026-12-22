@@ -462,7 +462,9 @@ a.event-row:hover, .event-row[aria-current="page"] { background: var(--raised); 
   letter-spacing: -.035em;
   scroll-margin-top: 16px;
 }
-.stage .game-title { margin-block: 8px; font: 500 1rem / 1.5 var(--font); letter-spacing: normal; }
+/* Before a game arrives, the title takes the top player's row so the board stays put. */
+.stage .game-title { min-height: 44px; padding-block: 10px; font: 500 1rem / 1.5 var(--font); letter-spacing: normal; }
+.game-title:not([hidden]) + .player:empty { display: none; }
 
 .freshness {
   margin-top: 6px;
@@ -486,8 +488,7 @@ a.event-row:hover, .event-row[aria-current="page"] { background: var(--raised); 
   min-height: 44px;
   padding: 4px 0 4px var(--rail);
 }
-.player:empty { display: none; }
-.player::before {
+.player:not(:empty)::before {
   content: "";
   flex: none;
   width: 13px;
@@ -930,10 +931,6 @@ a.event-row:hover, .event-row[aria-current="page"] { background: var(--raised); 
 
 .moves {
   position: relative;
-  display: grid;
-  grid-template-columns: 3em repeat(2, minmax(0, 1fr));
-  gap: 0;
-  align-content: start;
   max-height: min(44vh, 420px);
   overflow-y: auto;
   scrollbar-width: thin;
@@ -941,7 +938,8 @@ a.event-row:hover, .event-row[aria-current="page"] { background: var(--raised); 
 }
 
 .moves li {
-  display: contents;
+  display: grid;
+  grid-template-columns: 3em repeat(2, minmax(0, 1fr));
 }
 
 .moves .no {
@@ -1121,6 +1119,7 @@ a.event-row:hover, .event-row[aria-current="page"] { background: var(--raised); 
   .coord-file { right: 2px; bottom: 2px; }
   .event-switch { font-size: 1.125rem; }
   .player { min-height: 34px; padding: 2px 0; gap: 5px; }
+  .stage .game-title { min-height: 34px; padding-block: 5px; }
   .player-clock { font-size: 1.125rem; padding-inline: 6px; }
   .player-name { font-size: 1rem; font-stretch: 90%; }
   .board-tools { margin-left: 0; }

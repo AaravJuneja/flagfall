@@ -388,7 +388,9 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     try {
       const { tour, rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
       current.tourName = tour?.name;
-      const round = rounds.find((entry) => entry.ongoing) ?? rounds.find((entry) => entry.id === defaultRoundId) ??
+      // Lichess points a finished event's default back to its first round.
+      const round = rounds.find((entry) => entry.ongoing) ??
+        (rounds.every((entry) => entry.finished) ? rounds.at(-1) : rounds.find((entry) => entry.id === defaultRoundId)) ??
         rounds.findLast((entry) => entry.finished) ?? rounds[0];
       const next = rounds.find((entry) => !entry.finished && !entry.ongoing && entry !== round);
       if (!round || source !== current) return;

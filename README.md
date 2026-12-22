@@ -256,7 +256,9 @@ For written chess recaps in OpenCode, use [`@gotham-chess`](.opencode/skills/got
 
 See the [full performance and release audit](AUDIT.md) for the latest controlled comparison, live feed checks, and the remaining production measurements.
 
-In a controlled mobile replay benchmark, stepping through a 1,200-ply PGN dropped from 120.7 ms to 10.7 ms per move after Analysis stopped rebuilding the move list. The new interface and study tools increased cold board-ready times against `7b74f9d`: Watch went from 1.15 s to 1.25 s and Analysis from 0.76 s to 1.12 s. Neither page requested Stockfish at startup. These are local measurements, separate from the hosted Lighthouse results below.
+In a controlled mobile replay benchmark, stepping through a 1,200-ply PGN dropped from 120.7 ms to 10.7 ms per move after Analysis stopped rebuilding the move list. Playing a move at the end of a 1,200-ply game dropped from 200 ms to 26 ms.
+
+On a cold load over simulated slow mobile, Watch's board is ready in 1.76 s, down from 2.68 s, and Analysis shows its pieces in 1.47 s, down from 1.95 s. Watch's layout shift fell from 0.583 to 0.049. Neither page requests Stockfish at startup. These are local measurements against [`97a286c`](https://github.com/AaravJuneja/flagfall/commit/97a286c), separate from the hosted Lighthouse results below.
 
 ### Historical hosted Lighthouse benchmark
 
