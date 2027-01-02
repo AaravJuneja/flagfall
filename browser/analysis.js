@@ -17,6 +17,7 @@ import { endgameDrills, mateDrills, mateMove, puzzleGame } from "./study-puzzles
 import { downloadDiagram, positionFromInput, variantStart } from "./study-position.js";
 import { setupStudyDiscovery } from "./study-discovery.js";
 import { setupOfflineAnalysis } from "./study-offline.js";
+import { setupPredictor } from "./study-predictor.js";
 
 const $ = (id) => document.getElementById(id);
 const board = $("board");
@@ -331,6 +332,7 @@ function renderEngine() {
   review.showAvailability(entries.length > 1 && supportsEngine() && !opponent && !puzzle && !coordinates);
 }
 
+  predictor.render(connected && !displaced ? nativeLimits?.predictor : null, viewed(), lines[0]);
 function renderReviewPosition() {
   const node = viewed();
   const evaluation = !opponent && !puzzle && !coordinates && node.review;
@@ -441,7 +443,7 @@ function submitPosition() {
   if (!sendPosition || !connected || displaced || localOnly) return;
   if (lastSubmitted === command.id) command.id = crypto.randomUUID();
   lastSubmitted = command.id;
-  sendPosition(command);
+  sendPosition({ ...command, guess: predictor.wants(viewed()) });
 }
 
 function saveDraft() {
@@ -805,6 +807,8 @@ function syncRelay() {
       } else return;
       syncBrowserEngine();
     },
+      } else if (data.id === command.id && data.guess) {
+        viewed().guess = data.guess;
     onClose() {
       connected = false;
       connection = "Could not reach the engine relay. Retrying…";
@@ -871,6 +875,7 @@ $("study-offline").addEventListener("change", (event) => {
 });
 
 $("move-input-form").addEventListener("submit", (event) => {
+      delete node.guess;
   event.preventDefault();
   const input = $("move-input");
   const played = play(parseSan(current(), input.value.trim()) ?? parseUci(input.value.trim()));
@@ -1118,6 +1123,13 @@ const showOpening = setupOpeningIndex({
 });
 const clearPositionSearch = setupStudyDiscovery({
   getPosition: current,
+const predictor = setupPredictor({
+  onOpen: submitPosition,
+  play(uci) {
+    play(parseUci(uci));
+    squareNode(uci.slice(2, 4))?.focus();
+  },
+});
   variant,
   canSendPosition: () => !localOnly && !opponent && !puzzle && !coordinates,
   viewFiles(pgn) { return files.preview(pgn, { reveal: true }); },

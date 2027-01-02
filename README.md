@@ -126,6 +126,13 @@ uv run --locked python chess_live.py --analysis --publish-url https://your-hostn
 
 Native Stockfish searches the position you are viewing and shares checkpoints with broadcast analysis. Click a candidate to play its first move. Closing the analysis tab pauses the search. `Ctrl+C` ends the session. Anyone with the private link can use that session while it is running. Eligible endgame FENs are also sent to the Lichess tablebase; a proven result leads the display.
 
+A session can also show what a particular player might do. Add `--predictor COMMAND --predictor-name NAME`, where the command runs your own move-prediction model. A **What would NAME play?** panel then appears under the engine lines. The model starts when you open the panel and stops after 5 minutes without a request. Flagfall does not include a model. The program should:
+
+- Print `{"ready": true}` as one line once it has loaded.
+- Read one JSON request per line: `id`, the starting `fen`, and every UCI move since then in `moves`.
+- Reply on one line with the same `id`, `moves` as a list of `{"uci", "p"}` with the likeliest first, and `fullHistory`. Without full history, Flagfall ranks the moves and hides the percentages. To show how often each move was played, add `timesPlayed` to each move, plus `pastGames` and a `credit` for the source. Return `{"id", "error"}` if it can't predict a position.
+- Skip any request that has been replaced by a newer one, and exit when its input closes.
+
 The board works without an engine session. The standalone `--serve` viewer serves the board locally, while native pairing uses a deployed Worker. Running scratch analysis alongside a broadcast starts a separate Stockfish process; use `--threads` and `--hash` to divide your machine's resources if needed.
 
 ### Broadcast analysis
@@ -197,7 +204,7 @@ On Watch, open **Remote analysis sources** below the Stockfish lines to choose w
 | Watch evaluations | When enabled and applicable, the browser sends the viewed FEN to Lichess cloud, Lichess tablebases, and Stockfish Online. For Sesse it requests reports through the hosted Worker, including the viewed FEN and ply for archive lookups. The localhost viewer can also make browser requests to providers. |
 | Browser Stockfish | The engine files download from Flagfall and the search runs in the browser. The existing lookup still sends eligible endgame FENs to Lichess tablebases. |
 | Hosted publishing with `--publish-url` | The CLI sends game snapshots to the Worker, including moves, player information, clocks, and engine lines when available. The latest snapshot is stored in Cloudflare and is public through Watch. This also applies to local PGNs if you explicitly publish them. |
-| Private browser pairing | The browser sends the starting FEN, moves on the viewed branch, and a revision ID to the Cloudflare relay. The engine sends lines and its configured threads and hash size. The relay passes messages in memory without saving a game history. The analysis board also sends eligible endgame FENs to Lichess tablebases, even when unpaired. Other branches stay in that browser tab. |
+| Private browser pairing | The browser sends the starting FEN, moves on the viewed branch, and a revision ID to the Cloudflare relay. The engine sends lines, its configured threads and hash size, and, if you set up a move predictor, its name and guesses. The relay passes messages in memory without saving a game history. The analysis board also sends eligible endgame FENs to Lichess tablebases, even when unpaired. Other branches stay in that browser tab. |
 | Install and update | `install-engine` fetches the pinned engine from official Stockfish releases or source. `chess update` requests release information, checksums, and the executable from GitHub. Neither sends your games or checkpoints. |
 
 The public publisher also shares its configured engine threads and hash size with Watch. Keep private pairing links to yourself because they grant access to the live session.

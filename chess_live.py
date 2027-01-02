@@ -20,6 +20,7 @@ import chess.pgn
 import psutil
 
 from analysis_cache import AnalysisCache
+from predictor import Predictor
 from release_update import update_main
 from stockfish import ENGINE_NAME, install_main, installed_engine, restore_system_libraries
 from viewer import Viewer, publish, serve
@@ -452,6 +453,10 @@ async def analysis_session(engine, args, cache, engine_limits):
     print(f"Open this private link to analyse positions:\n{origin}/analysis/#session={session}", flush=True)
     headers = {"Authorization": f"Bearer {os.environ['FLAGFALL_PUBLISH_TOKEN']}", "X-Flagfall-Session": session,
                "X-Flagfall-Threads": str(engine_limits["threads"]), "X-Flagfall-Hash": str(engine_limits["hash_mib"])}
+    predictor = None
+    if args.predictor:
+        predictor = Predictor(args.predictor)
+        headers["X-Flagfall-Predictor"] = args.predictor_name
 
     async def search_position(command, socket):
         changed = asyncio.Event()
@@ -497,7 +502,19 @@ async def analysis_session(engine, args, cache, engine_limits):
             with suppress(asyncio.CancelledError):
                 await sender
 
-    async with aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15)) as client:
+    def predict(command, socket):
+        async def reply(answer):
+            with suppress(ConnectionError):
+                await socket.send_json({"id": answer.pop("id"), "lines": [], "guess": answer})
+
+        predictor.ask({name: command[name] for name in ("id", "fen", "moves")}, reply)
+
+    async with AsyncExitStack() as stack:
+        if predictor is not None:
+            stack.push_async_callback(predictor.close)
+        client = await stack.enter_async_context(
+            aiohttp.ClientSession(headers=headers, timeout=aiohttp.ClientTimeout(total=15))
+        )
         delay = 2
         while True:
             wait = delay
@@ -515,6 +532,8 @@ async def analysis_session(engine, args, cache, engine_limits):
                                 with suppress(asyncio.CancelledError):
                                     await search
                             search = tasks.create_task(search_position(command, socket)) if command["id"] else None
+                            if predictor is not None and command.get("guess"):
+                                predict(command, socket)
                     finally:
                         if search is not None:
                             search.cancel()
@@ -771,9 +790,15 @@ def main():
     parser.add_argument("--multipv", type=positive_int, default=3, help="number of candidate lines (default: 3)")
     parser.add_argument("--no-explorer", action="store_true", help="skip Lichess Masters database lookups")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
+    parser.add_argument("--predictor", metavar="COMMAND", help="with --analysis, a local program that predicts a player's moves")
+    parser.add_argument("--predictor-name", metavar="NAME", help="the player whose moves --predictor predicts")
     args = parser.parse_args(arguments)
     if args.analysis and (not args.publish_url or args.serve or args.once or args.event):
         parser.error("--analysis requires --publish-url and cannot be combined with --serve, --once, or another event")
+    if bool(args.predictor) != bool(args.predictor_name) or (args.predictor and not args.analysis):
+        parser.error("--predictor and --predictor-name must be used together, with --analysis")
+    if args.predictor_name and not re.fullmatch(r"[ -~]{1,60}", args.predictor_name):
+        parser.error("--predictor-name must be 1 to 60 ASCII characters")
     if args.event and not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
         parser.error("--event must be an 8-character Lichess ID")
     if args.round and not re.fullmatch(r"[A-Za-z0-9]{8}|[1-9][0-9]{0,2}", args.round):

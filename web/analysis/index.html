@@ -101,6 +101,14 @@
             <p class="engine-resources" id="engine-resources" hidden></p>
             <p id="engine-message" class="lines-empty" hidden></p>
             <ol class="lines" id="lines" aria-label="Candidate lines"></ol>
+            <details class="predictor" id="predictor" hidden>
+              <summary id="predictor-title"></summary>
+              <p class="lines-empty" id="predictor-status" role="status"></p>
+              <p class="line-label" id="predictor-label" hidden>Model's guesses</p>
+              <ol id="predictor-lines" aria-labelledby="predictor-title"></ol>
+              <p id="predictor-compare"></p>
+              <p class="study-help" id="predictor-note"></p>
+            </details>
             <details class="browser-engine-settings">
               <summary>Browser engine settings</summary>
               <form id="browser-engine-settings" class="browser-engine-form">

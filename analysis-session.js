@@ -27,7 +27,8 @@ export class AnalysisSession extends DurableObject {
       const threads = Number(request.headers.get("X-Flagfall-Threads"));
       const hash_mib = Number(request.headers.get("X-Flagfall-Hash"));
       if ([threads, hash_mib].every((number) => Number.isSafeInteger(number) && number > 0)) {
-        server.serializeAttachment({ threads, hash_mib });
+        const predictor = request.headers.get("X-Flagfall-Predictor");
+        server.serializeAttachment({ threads, hash_mib, ...(/^[ -~]{1,60}$/.test(predictor ?? "") && { predictor }) });
       }
     }
     const boards = engine ? this.sockets("board") : [server];
@@ -55,7 +56,7 @@ export class AnalysisSession extends DurableObject {
       if (board) board.send(message);
       return;
     }
-    const { id, fen, moves } = data;
+    const { id, fen, moves, guess } = data;
     if (typeof fen !== "string" || !FEN.test(fen) || !Array.isArray(moves) || moves.length > 1000 ||
         moves.some((move) => typeof move !== "string" || !UCI.test(move))) return;
     const native = this.sockets("engine")[0];
@@ -68,7 +69,7 @@ export class AnalysisSession extends DurableObject {
     }
     socket.serializeAttachment(id);
     send(socket, { active: id });
-    send(native, { id, fen, moves });
+    send(native, { id, fen, moves, ...(guess === true && { guess }) });
   }
 
   webSocketClose(socket) {

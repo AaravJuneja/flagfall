@@ -67,7 +67,11 @@
 
 .moves .variation-row .mv { min-height: 32px; }
 
-.analysis-pairing, .browser-engine-settings, .study-check { font-size: .9375rem; }
+.analysis-pairing, .browser-engine-settings, .study-check, .predictor { font-size: .9375rem; }
+.predictor { margin-top: 8px; }
+.predictor > :not(:empty, summary, .line-label) { margin-bottom: 8px; }
+.predictor li { display: grid; grid-template-columns: 4.75em 3em minmax(0, 1fr); gap: 12px; align-items: center; }
+.predictor .line-move { justify-self: start; }
 .analysis-pairing code { display: block; background: var(--raised); border-radius: 6px; padding: 10px; font-size: .875rem; }
 .analysis-pairing p, .analysis-connection { color: var(--muted); font-size: .875rem; }
 .analysis-pairing p { margin: 6px 0 12px; }
