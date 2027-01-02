@@ -1,8 +1,85 @@
 # Flagfall performance and release audit
 
-Updated December 22, 2026. This report separates current local measurements, external feed checks, and historical hosted and CLI benchmarks. The [README](README.md) describes current behavior and setup.
+Updated January 2, 2027. This report separates current local measurements, external feed checks, and historical hosted and CLI benchmarks. The [README](README.md) describes current behavior and setup.
 
-## Current browser audit
+## Before and after
+
+Each row compares two builds under the same conditions. The linked section gives the method and limits. The rows come from different tests, so compare within a row only.
+
+| Area | Before | After | Status |
+|---|---:|---:|---|
+| [Watch board ready](#cold-board-load), slow mobile | 2.68 s | 1.76 s | Live |
+| Watch layout shift, slow mobile | 0.583 | 0.049 | Live |
+| [Analysis pieces visible](#cold-board-load), slow mobile | 1.95 s | 1.47 s | Live |
+| [Playing a move in a 1,200-ply game](#playing-moves-in-a-long-game) | 200.2 ms | 26.0 ms | Live |
+| [Stepping through a 1,200-ply game](#long-pgn-replay) | 120.7 ms | 10.7 ms | Live |
+| [Home event](#home-event) | Always the 2026 World Championship | Biggest current or recent event | Live |
+| [Predicted moves for a player](#predicted-moves) | None | Private panel, about 0.7 s per new move | Live |
+| [Game Review, 51 positions](#parallel-game-review) | 73.6 s | 14.0 s | In testing |
+| [Browser engine speed](#browser-engine-threads) | 182,000 nodes/s | 1,138,000 nodes/s | In testing |
+
+"In testing" means the code is written but not deployed. Its accuracy check is unfinished, and the timings come from a busy laptop.
+
+## January 2027 update
+
+### Parallel Game Review
+
+Game Review used one engine and searched from the first move to the last. The new version runs several single-threaded engines at once. Each takes eight positions, starts from the latest, and keeps its hash, so earlier positions can reuse what it found later in the game. This follows the idea of [backwards analysis](https://backscattering.de/chess/backwards-analysis).
+
+One run per build reviewed the same 51-position game at the shipping defaults of 0.4 seconds per position and 2 seconds per recheck search. The Ryzen 5 4600H was also running other work.
+
+| Build | First pass | Full review | Rechecks confirmed |
+|---|---:|---:|---:|
+| One engine | 21.4 s | 73.6 s | 10 of 14 |
+| Six engines | 7.7 s | 14.0 s | 13 of 13 |
+
+Both builds flagged `23.Qg4` as the only blunder. Some smaller labels differed. One run on a busy machine does not establish a typical speedup.
+
+Search order was compared separately at a fixed 200,000 nodes per position, five candidates, and a 16 MiB hash. The reference was native Stockfish 19 at 2.5 million nodes per position. Four World Championship games gave 275 comparable positions after the first eight half-moves.
+
+| Search order | Win-chance error (RMSE) | Mean depth | Labels matching the reference |
+|---|---:|---:|---:|
+| Each position alone | 1.39 points | 12.99 | 99.3% |
+| First move to last | 1.23 points | 13.85 | 99.3% |
+| Last move to first | 1.01 points | 13.93 | 99.6% |
+
+The reference found no moves that lost 5 points or more in these four games, so this result says nothing about finding mistakes. Still to run: the exact chunked order the new build uses, and 10 rated games in which Lichess marked 36 blunders.
+
+### Browser engine threads
+
+Analysis can use the multithreaded [Stockfish.js 19.0.2](https://github.com/nmrugg/stockfish.js/tree/v19.0.2) Lite build on a cross-origin isolated page, and falls back to one thread elsewhere. Four positions were searched for 3 seconds each with three candidates, over three rounds, at a load average of about 18.
+
+| Threads | Mean depth | Nodes per second |
+|---:|---:|---:|
+| 1 | 17.3 | 182,061 |
+| 2 | 18.4 | 527,982 |
+| 4 | 18.9 | 929,348 |
+| 6 | 18.7 | 1,137,964 |
+| 10 | 18.1 | 1,651,907 |
+
+More threads always searched more nodes, but depth peaked at four to six, so the default is half of the logical cores. Hash size grew with the thread count, from 32 to 256 MiB. The one-thread row used a local build of the same source instead of the shipped file. Depth is a weak measure of multithreaded strength, and an idle machine may give a different order. A custom relaxed-SIMD build was 8% faster in the same test and was dropped.
+
+### Home event
+
+Watch used to open on the 2026 World Championship, even after it ended. It now picks the highest-tier Lichess event that is running or finished in the last 14 days. Live checks opened the World Blitz final, and opened a 14-board round in progress on its top-rated board without jumping between boards. Six ranking cases and a CLI regression test pass.
+
+### Predicted moves
+
+A paired Analysis session can show moves from a prediction model on the user's own machine. The test used the live site, native Stockfish with four threads and 256 MiB hash, and the real model.
+
+| Measure | Result |
+|---|---:|
+| First prediction, including loading the model | 23.3 s |
+| Each new position, eight moves | 0.68 to 0.73 s |
+| The same steps against a local relay | 0.26 to 0.32 s |
+
+Stepping quickly through six moves returned only the last position's prediction. Positions without earlier moves showed a ranking without percentages, and a finished game showed none. Stopping the CLI left no model processes behind. Visitors without a paired session do not see the panel. These figures measure speed; the model's accuracy belongs to its own project.
+
+### Exact-depth review
+
+Searching every position to a fixed depth remains optional because of its cost. On the [Fischer vs. Spassky fixture](#local-adaptive-game-review) with five candidates, depth 30 took 12,766.5 seconds (3 h 33 min) and confirmed 81 of 99 rechecks. Depth 31 took 17,987.5 seconds (5 h) and confirmed 79 of 99. The browser exited during depth 32, so depths 32 to 40 are unmeasured.
+
+## December 2026 browser audit
 
 Flagfall now keeps the existing Analysis move buttons when stepping within a line. Only the selected move and its tab stop change. Playing a move or switching branches rebuilds the list from the point where the line changes and keeps the earlier rows. Before the fix, every replay step rebuilt the entire list and forced the browser to lay it out again.
 
@@ -142,7 +219,8 @@ Historical Linux x86-64 results on a Ryzen 5 4600H, one CPU for each launch, wit
 
 ## Verification and release status
 
-- All 11 Python tests passed on Python 3.11 and 3.13. The frozen Bun install, build, and Worker deployment dry run passed with all three Durable Object bindings. The dry run did not deploy or establish live throughput.
-- The latest [published release](https://github.com/AaravJuneja/flagfall/releases/tag/stockfish-dev-20261213-84eda064) contains direct Linux x86-64, Apple Silicon macOS, and Windows x86-64 executables, a license archive and checksums. The [publishing run](https://github.com/AaravJuneja/flagfall/actions/runs/49240401489) passed for all three platforms. This audit downloaded the assets, matched all four published SHA-256 digests and verified GitHub build attestations for all three executables. The published executables predate this source update.
+- On January 2, all 14 Python tests passed on the locked development environment. The 11 tests in the December audit passed on Python 3.11 and 3.13. The frozen Bun install, build, and Worker deployment dry run passed with all three Durable Object bindings. The dry run did not deploy or establish live throughput.
+- The latest release is [`stockfish-dev-20270101-2f36050f`](https://github.com/AaravJuneja/flagfall/releases/tag/stockfish-dev-20270101-2f36050f), published January 2. This audit has not checked its files.
+- The last release checked here, [`stockfish-dev-20261213-84eda064`](https://github.com/AaravJuneja/flagfall/releases/tag/stockfish-dev-20261213-84eda064), contains direct Linux x86-64, Apple Silicon macOS, and Windows x86-64 executables, a license archive and checksums. The [publishing run](https://github.com/AaravJuneja/flagfall/actions/runs/49240401489) passed for all three platforms. This audit downloaded the assets, matched all four published SHA-256 digests and verified GitHub build attestations for all three executables. The published executables predate this source update.
 - The historical Linux updater smoke test installed and checked the raw executable; a second run reported it was current. Runtime beyond the release CI targets is untested.
 - On December 16, `uv lock --upgrade` advanced `multidict` from 7.2.1 to 7.3.0; `uv tree --locked --outdated --all-groups` reported no remaining updates. Bun's package refresh left the browser lockfile unchanged. OSV-Scanner 2.7.1 found no issues in the refreshed lockfiles. The pinned GitHub Actions and scanner matched the latest stable releases, and the native Stockfish pin matched the latest published development build.
