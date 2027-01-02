@@ -328,11 +328,11 @@ function renderEngine() {
   if (browserNotice.textContent !== notice) browserNotice.textContent = notice;
   browserNotice.hidden = !notice;
   $("browser-engine-clear").disabled = !browserRequest;
+  predictor.render(connected && !displaced ? nativeLimits?.predictor : null, viewed(), lines[0]);
   renderReviewPosition();
   review.showAvailability(entries.length > 1 && supportsEngine() && !opponent && !puzzle && !coordinates);
 }
 
-  predictor.render(connected && !displaced ? nativeLimits?.predictor : null, viewed(), lines[0]);
 function renderReviewPosition() {
   const node = viewed();
   const evaluation = !opponent && !puzzle && !coordinates && node.review;
@@ -801,14 +801,14 @@ function syncRelay() {
         displaced = true;
       } else if (data.active === command.id) {
         displaced = false;
+      } else if (data.id === command.id && data.guess) {
+        viewed().guess = data.guess;
       } else if (data.id === command.id && Array.isArray(data.lines)) {
         const entry = viewed();
         if ((data.lines[0]?.depth ?? -1) >= (entry.engineResult?.lines[0]?.depth ?? -1)) entry.engineResult = data;
       } else return;
       syncBrowserEngine();
     },
-      } else if (data.id === command.id && data.guess) {
-        viewed().guess = data.guess;
     onClose() {
       connected = false;
       connection = "Could not reach the engine relay. Retrying…";
@@ -869,13 +869,13 @@ $("study-offline").addEventListener("change", (event) => {
     for (const node of nodes) {
       delete node.exactResult;
       delete node.engineResult;
+      delete node.guess;
     }
   }
   showPly(ply);
 });
 
 $("move-input-form").addEventListener("submit", (event) => {
-      delete node.guess;
   event.preventDefault();
   const input = $("move-input");
   const played = play(parseSan(current(), input.value.trim()) ?? parseUci(input.value.trim()));
@@ -1117,12 +1117,6 @@ function goToStudyNode(entry) {
   showPly(index);
 }
 
-const showOpening = setupOpeningIndex({
-  path: () => supportsEngine() ? entries.slice(0, ply + 1).reverse() : null,
-  loadStudy,
-});
-const clearPositionSearch = setupStudyDiscovery({
-  getPosition: current,
 const predictor = setupPredictor({
   onOpen: submitPosition,
   play(uci) {
@@ -1130,6 +1124,12 @@ const predictor = setupPredictor({
     squareNode(uci.slice(2, 4))?.focus();
   },
 });
+const showOpening = setupOpeningIndex({
+  path: () => supportsEngine() ? entries.slice(0, ply + 1).reverse() : null,
+  loadStudy,
+});
+const clearPositionSearch = setupStudyDiscovery({
+  getPosition: current,
   variant,
   canSendPosition: () => !localOnly && !opponent && !puzzle && !coordinates,
   viewFiles(pgn) { return files.preview(pgn, { reveal: true }); },
