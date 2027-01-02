@@ -25,8 +25,8 @@ jobs:
         shell: bash
         run: |
           archive="$RUNNER_TEMP/opencode-linux-x64.tar.gz"
-          curl -fsSL -o "$archive" https://github.com/anomalyco/opencode/releases/download/v2.6.4/opencode-linux-x64.tar.gz
-          printf '%s  %s\n' df2551f1e95cb7f2a2582643303693faf09d0cda16689d5f9f7b1ff380bdd170 "$archive" | sha256sum --check
+          curl -fsSL -o "$archive" https://github.com/anomalyco/opencode/releases/download/v2.7.0/opencode-linux-x64.tar.gz
+          printf '%s  %s\n' da3079ad0a80fa2c4c751ac5a14e1d6f7877f2529cbc417a039fe563e7171c60 "$archive" | sha256sum --check
           tar -xzf "$archive" -C "$RUNNER_TEMP" opencode
       - name: Ask OpenCode
         shell: bash

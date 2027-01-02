@@ -12,7 +12,7 @@ Running from a checkout is the recommended setup. In the [matched Linux benchmar
 
 ### Run from a checkout
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.11 or newer. For a new checkout, [Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html) is the current stable series. Add `--python 3.15` to `uv sync` and `uv run` to select it explicitly. Run these commands in a Linux or macOS terminal or in Windows PowerShell:
+Requires [uv](https://docs.astral.sh/uv/). A checkout uses [Python 3.15](https://docs.python.org/3.15/whatsnew/3.15.html) from `.python-version`, which uv downloads if needed. Python 3.11 and newer also work: add `--python 3.11` to `uv sync` and `uv run` to choose another version. Run these commands in a Linux or macOS terminal or in Windows PowerShell:
 
 ```sh
 git clone https://github.com/AaravJuneja/flagfall.git
@@ -36,7 +36,7 @@ Add `--serve` to view the board, clocks, moves, and analysis at [http://127.0.0.
 
 For local replay, phase accuracy, Lichess browsing, and the interactive analysis board, install [Bun](https://bun.sh) and run `bun install --frozen-lockfile && bun run build` in the repo. The hosted viewer already includes this build.
 
-The hosted viewer's Worker uses the `cf` 1.3.0 and Wrangler 4.176.2 tools from `bun.lock`. The native CLI uses the Python dependencies in `uv.lock`.
+The hosted viewer's Worker uses the `cf` and Wrangler versions in `bun.lock`. The native CLI uses the Python dependencies in `uv.lock`.
 
 ### Run `chess` from any directory
 
@@ -302,17 +302,18 @@ Python 3.15 cut parsing and snapshot time for championship Game 12 by about 14% 
 ```sh
 uv sync --locked
 bun install --frozen-lockfile
-bun run build
-uv run --locked python -m unittest discover -s tests
+bun run check
 ```
+
+`bun run check` lints the code and workflows, builds the browser files, runs the Python and browser tests, and does a trial Worker build without deploying. The browser tests in `tests/browser.test.js` need Chrome, Chromium, Edge, or Brave. They open Watch and Analysis against the local viewer with every other host blocked. [CI](.github/workflows/ci.yml) runs the same command on every push to `main` and every pull request, and repeats the Python tests on Python 3.11.
 
 The [Stockfish release workflow](.github/workflows/stockfish-release.yml) checks for newer official development builds every six hours and can also be run manually from GitHub Actions. It builds and tests Flagfall on each release platform, updates the source pin and all six engine archive checksums on `main`, then publishes the tested executables and SHA-256 checksums. The release title and tag use the official Stockfish tag. The workflow skips published tags; use the manual **Test the current pin without publishing** option to test a release build again.
 
 New release builds get GitHub build attestations for each executable. Verify a download with `gh attestation verify <download> --repo AaravJuneja/flagfall`. The attestation links the bytes to the Actions run and its starting commit; the release tag also includes the Stockfish pin used by that run.
 
-The [dependency audit](.github/workflows/dependency-audit.yml) checks both lockfiles for known vulnerabilities using OSV-Scanner every week, when either lockfile changes on `main`, and on demand. Findings appear in that workflow's logs.
+The [Dependencies workflow](.github/workflows/dependencies.yml) runs every Monday and on demand. It updates Bun, the npm packages, and the Python packages to their latest stable releases, runs `bun run check`, and commits the result to `main` only if everything passes. It then checks both lockfiles for known vulnerabilities and fails if any remain. Packages wait three days after release before they are eligible. Dependabot opens one grouped pull request for GitHub Actions updates. The live site changes only when you deploy.
 
-From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --python 3.13 --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`. The release workflow currently bundles Python 3.13. The checkout's minimum Python version is independent of that build setting.
+From a checkout, pull `main`, run `uv run --locked python scripts/install-stockfish.py`, and restart the CLI. To build the binary locally, run the Bun commands above, then `uv run --locked --group bundle python scripts/build-chess.py`. The executable and archive go in `dist/`. The release workflow bundles the Python version in `.python-version`.
 
 ## License
 

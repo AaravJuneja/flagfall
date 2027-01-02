@@ -6,7 +6,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import chess
 
-from chess_live import MastersExplorer, biggest_event, parse_games, pgn_frames, snapshot, watch
+from chess_live import (
+    MastersExplorer,
+    biggest_event,
+    parse_games,
+    pgn_frames,
+    snapshot,
+    watch,
+)
 from viewer import Viewer
 
 START = '[Event "Test"]\n[White "Gukesh D"]\n[Black "Sindarov, Javokhir"]\n\n'

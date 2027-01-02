@@ -13,7 +13,6 @@ from urllib.request import Request, urlopen
 
 from stockfish import install_main, stockfish_pin
 
-
 REPO = "AaravJuneja/flagfall"
 TAG = re.compile(r"stockfish-dev-[0-9]{8}-[0-9a-f]{8}")
 RELEASE_BINARIES = {

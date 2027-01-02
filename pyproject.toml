@@ -11,7 +11,12 @@ dependencies = [
 ]
 
 [dependency-groups]
-bundle = ["pyinstaller==6.22.3"]
+bundle = ["pyinstaller>=6.22.3,<7"]
+lint = ["ruff>=0.17.8", "zizmor>=1.34.0"]
+
+[tool.uv]
+# Give the ecosystem time to catch a compromised release.
+exclude-newer = "3 days"
 
 [tool.uv.dependency-groups]
 bundle = { requires-python = ">=3.11,<3.16" }

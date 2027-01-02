@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-
 ROOT = Path(__file__).resolve().parent
 ENGINE_NAME = "stockfish.exe" if os.name == "nt" else "stockfish"
 UPSTREAM = "https://github.com/official-stockfish/Stockfish"
@@ -125,9 +124,9 @@ def install(if_needed=False):
         archive = directory / filename
         print(f"Downloading {filename} from {release}...", flush=True)
         try:
-            with urlopen(f"{UPSTREAM}/releases/download/{release}/{filename}", timeout=60) as response:
-                with archive.open("wb") as output:
-                    shutil.copyfileobj(response, output)
+            with (urlopen(f"{UPSTREAM}/releases/download/{release}/{filename}", timeout=60) as response,
+                  archive.open("wb") as output):
+                shutil.copyfileobj(response, output)
         except HTTPError as error:
             if error.code != 404:
                 raise

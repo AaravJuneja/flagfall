@@ -5,7 +5,6 @@ import zipfile
 from importlib.metadata import distributions
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 

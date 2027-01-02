@@ -82,7 +82,7 @@ export function createBrowserEngine({ onUpdate, onError }) {
       clearTimeout(timeout);
       ready = true;
       search();
-    } else if (/^info string CRITICAL ERROR/.test(data)) fail();
+    } else if (data.startsWith("info string CRITICAL ERROR")) fail();
     else if (data.startsWith("bestmove ") && active) {
       clearTimeout(timeout);
       const { request } = active;

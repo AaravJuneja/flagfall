@@ -1,10 +1,10 @@
 """Generate the browser's CC0 ECO index from a local lichess-org/chess-openings clone."""
 
-from pathlib import Path
 import csv
 import io
 import json
 import sys
+from pathlib import Path
 
 import chess.pgn
 

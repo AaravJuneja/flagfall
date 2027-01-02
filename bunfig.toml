@@ -1,0 +1,3 @@
+[install]
+# Give the ecosystem time to catch a compromised release.
+minimumReleaseAge = 259200

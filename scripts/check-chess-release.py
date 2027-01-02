@@ -37,8 +37,8 @@ def check(archive, work):
     pgn.write_text('[White "White"]\n[Black "Black"]\n\n1. e4 {[%clk 0:14:59]} c5 *\n', encoding="utf-8")
     command = [executable, "--pgn", pgn.name, "--seconds", "0.2", "--threads", "1", "--hash", "16"]
 
-    def run(*args, **kwargs):
-        return subprocess.run(args, cwd=work, env=env, capture_output=True, text=True, **kwargs)
+    def run(*args, check=False, **kwargs):
+        return subprocess.run(args, check=check, cwd=work, env=env, capture_output=True, text=True, **kwargs)
 
     assert "update" in run(executable, "--help", check=True, timeout=20).stdout
     result = run(executable, "install-engine", timeout=300)

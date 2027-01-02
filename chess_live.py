@@ -22,7 +22,12 @@ import psutil
 from analysis_cache import AnalysisCache
 from predictor import Predictor
 from release_update import update_main
-from stockfish import ENGINE_NAME, install_main, installed_engine, restore_system_libraries
+from stockfish import (
+    ENGINE_NAME,
+    install_main,
+    installed_engine,
+    restore_system_libraries,
+)
 from viewer import Viewer, publish, serve
 
 LICHESS = "https://lichess.org"

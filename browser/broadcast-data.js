@@ -164,7 +164,7 @@ export async function featuredEvent() {
       const best = biggestEvent(events, now);
       if (best?.running && best.tier >= 5 || !past?.nextPage || finished.some(({ end }) => end <= saved.end)) break;
     }
-  } catch (error) {
+  } catch {
     if (!events.length) return saved;
   }
   const known = events.some(({ id }) => id === saved.id) ? [] : [{ ...saved, running: false }];
