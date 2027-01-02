@@ -2,7 +2,7 @@
   <img src="./brand/hero.svg" alt="Flagfall" width="100%" />
 </p>
 
-Follow the [2026 FIDE World Chess Championship](https://lichess.org/broadcast/fide-world-chess-championship-2026/qfkdt8mn) with Stockfish running on your computer, or browse other public Lichess broadcasts and games with free cloud analysis. [Watch live games](https://chess.squeakyfiddlepro.me/) or [analyse your own positions](https://chess.squeakyfiddlepro.me/analysis/).
+Follow the biggest chess event of the moment with Stockfish running on your computer, or browse other public Lichess broadcasts and games with free cloud analysis. [Watch live games](https://chess.squeakyfiddlepro.me/) or [analyse your own positions](https://chess.squeakyfiddlepro.me/analysis/).
 
 Both pages work without installing anything. [Run the CLI from a checkout](#run-from-a-checkout) to connect your own Stockfish, save native search checkpoints, or analyse PGNs offline.
 
@@ -77,7 +77,7 @@ Run `chess update` for subsequent releases. It verifies the download against the
 
 ## Following a feed
 
-The default command follows the whole championship, including new rounds as they begin. To follow a specific board feed, use `--round 11` or an 8-character Lichess round ID. Use `--event` with an 8-character Lichess tournament ID to follow another event. `Ctrl+C` stops the feed.
+The default command picks the same event as the Watch home page and follows all of it, including new rounds as they begin. Use `--event` with an 8-character Lichess tournament ID to follow another event, or `--round` with an 8-character round ID for one board feed. A game number such as `--round 11` means the 2026 World Championship unless you also pass `--event`. `Ctrl+C` stops the feed.
 
 ```sh
 # Give the last position of Game 10 a short scan, then exit.
@@ -164,15 +164,19 @@ For standard games that start from the usual initial position, open **Accuracy b
 
 Positive evaluations favor White. An evaluation of 0.00 means Stockfish rates the position as equal at the displayed depth. In a live broadcast, the side-to-move clock counts down from Lichess's last sample. It freezes if the feed disconnects and resyncs on new clock or move data. The display is an estimate between samples.
 
+### The home event
+
+Watch opens on the biggest event from [Lichess's broadcast list](https://lichess.org/broadcast). It compares events running now with those that finished in the last two weeks and takes the highest Lichess tier. Within a tier, a running event comes first, then a recent world championship, then the newest finish. A finished event opens on its last round, and a live one on the board with the highest combined rating. Watch checks for a bigger event every 10 minutes, but never switches during a live round or while you're looking through a game.
+
 ### Other Lichess games
 
-Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the championship.
+Select the event name above the board to browse Lichess broadcasts, or paste a public Lichess broadcast or game link. Choose a round, then any board in that round. Click the Flagfall wordmark to return to the home event.
 
-Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the championship. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Visible live rounds stream PGN directly from Lichess. After interruption, Watch keeps the last board while reconnecting and links to the original broadcast. It downloads round PGN snapshots once the round is marked finished. Ordinary online games can be analysed once they finish.
+Other games use [Lichess cloud evaluations](https://lichess.org/api#tag/analysis/GET/api/cloud-eval) and, when Sesse covers them, the same [remote analysis](#remote-analysis) as the home event. For an uncached standard position, **Run free analysis** requests a depth-15 line, the deepest it allows, from [Stockfish Online](https://stockfish.online/) under its noncommercial terms. The browser shows the full best line the provider returns. No account or billing is needed. Flagfall checks only the viewed position, reuses hits and misses during the visit, and backs off for at least a minute if a provider sends HTTP 429. Visible live rounds stream PGN directly from Lichess. After interruption, Watch keeps the last board while reconnecting and links to the original broadcast. It downloads round PGN snapshots once the round is marked finished. Ordinary online games can be analysed once they finish.
 
 ### Remote analysis
 
-While `chess` is publishing a game, Flagfall shows its live analysis and prefers its saved best move in replay. For positions without active local analysis, Flagfall uses the deepest matching line available. It compares these sources for the championship and any other game Sesse covers:
+While `chess` is publishing a game, Flagfall shows its live analysis and prefers its saved best move in replay. For positions without active local analysis, Flagfall uses the deepest matching line available. It compares these sources for the home event and any other game Sesse covers:
 
 - [Sesse](https://analysis.sesse.net/), Steinar H. Gunderson's live and archived analysis of selected games. Watch opens one WebSocket for the live game and reuses it as moves arrive. The Worker shares one upstream long poll per Sesse feed and stops polling when the last viewer leaves. Flagfall checks the players, history, and exact position before showing a line, and keeps the deepest line received for that position. The `/sesse` endpoint still serves cached snapshots and archive hits.
 - Lichess cloud, checking both its one-line and three-line entries, which can differ in depth.
@@ -231,7 +235,7 @@ uv run --locked python chess_live.py --publish-url https://your-hostname/publish
 
 - **Local engine:** a long-running Flagfall process follows Lichess, runs Stockfish, and pushes updates over HTTPS. Restart this process after updating the Python publisher. Add `--serve` to open the local viewer too.
 - **Hosted viewer:** the Worker serves the browser files. A SQLite-backed Durable Object keeps the latest native game snapshot and pushes updates over WebSockets. Private analysis sessions use separate WebSockets without storing the games in Cloudflare. A third Durable Object class relays Sesse's live reports without storing history.
-- **Live championship:** Watch streams the board directly from Lichess. A connected `chess` publisher supplies matching analysis and saved evaluations. Watch uses [remote analysis](#remote-analysis) when the publisher is behind or offline. Tournament metadata is cached for 60 seconds. Watch retries interruptions signed out, keeps the last position available for replay, and offers the official broadcast if Lichess keeps refusing the stream. It fetches the final PGN if needed after the round finishes. Explicitly published games from other events and one-off PGNs can still be shown on Watch.
+- **Home event:** Watch streams the board directly from Lichess. A connected `chess` publisher supplies matching analysis and saved evaluations. Watch uses [remote analysis](#remote-analysis) when the publisher is behind or offline. Tournament metadata is cached for 60 seconds. Watch retries interruptions signed out, keeps the last position available for replay, and offers the official broadcast if Lichess keeps refusing the stream. It fetches the final PGN if needed after the round finishes. Explicitly published games from other events and one-off PGNs can still be shown on Watch.
 
 ## Feed and engine choices
 

@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import sys
+import time
 from contextlib import AsyncExitStack, suppress
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -27,6 +28,7 @@ LICHESS = "https://lichess.org"
 MASTERS_URL = "https://explorer.lichess.org/masters"
 USER_AGENT = "Flagfall/0.1 (+https://github.com/AaravJuneja/flagfall)"
 WORLD_CHAMPIONSHIP = "qfkdt8mn"
+RECENT_EVENT_MS = 14 * 86_400_000
 PGN_OPTIONS = {"clocks": "true", "comments": "false"}
 PGN_SEPARATOR = b"\n\n\n"
 MIB = 1024 * 1024
@@ -527,6 +529,32 @@ async def analysis_session(engine, args, cache, engine_limits):
             delay = min(delay * 2, 30)
 
 
+async def biggest_event(client):
+    """Choose the event to follow by the same rule as biggestEvent in browser/broadcast-data.js."""
+    now = time.time() * 1000
+    events = []
+    for page in range(1, 5):
+        async with client.get(
+            f"{LICHESS}/api/broadcast/top", params={"page": page}, timeout=aiohttp.ClientTimeout(total=20)
+        ) as response:
+            response.raise_for_status()
+            listing = await response.json()
+        finished = listing["past"]["currentPageResults"]
+        for entry, active in [*((entry, True) for entry in listing.get("active", []) if page == 1),
+                              *((entry, False) for entry in finished)]:
+            tour, current = entry["tour"], entry.get("round") or {}
+            dates = tour.get("dates") or [current.get("startsAt") or tour.get("createdAt", 0)]
+            running = active and bool(current.get("ongoing") or dates[0] <= now)
+            recent = running or now - dates[-1] < RECENT_EVENT_MS
+            title = recent and bool(re.search(r"\bworld\b.*\bchampionship", tour["name"], re.IGNORECASE))
+            rank = (recent, tour.get("tier", 0) if recent else 0, running, title, 0 if running else dates[-1])
+            events.append((rank, tour))
+        (_, tier, running, *_), best = max(events, key=lambda event: event[0])
+        if (running and tier >= 5) or not listing["past"].get("nextPage"):
+            break
+    return best
+
+
 async def resolve_round(client, event_id, selection):
     if selection and len(selection) == 8:
         return selection
@@ -535,6 +563,9 @@ async def resolve_round(client, event_id, selection):
     ) as response:
         response.raise_for_status()
         event = await response.json()
+    # Lichess points a finished event's default back to its first round.
+    if selection is None and event["rounds"] and all(entry.get("finished") for entry in event["rounds"]):
+        return event["rounds"][-1]["id"]
     if selection is None and event.get("defaultRoundId"):
         return event["defaultRoundId"]
     for round_info in event["rounds"]:
@@ -648,6 +679,20 @@ async def run(args):
             client = await stack.enter_async_context(aiohttp.ClientSession(
                 headers=headers, timeout=aiohttp.ClientTimeout(total=None, connect=15, sock_read=85)
             ))
+            if not args.event and not args.pgn and not (args.round and len(args.round) == 8):
+                if args.round:
+                    args.event = WORLD_CHAMPIONSHIP
+                while not args.event:
+                    try:
+                        event = await biggest_event(client)
+                    except (aiohttp.ClientError, TimeoutError):
+                        if args.once:
+                            raise
+                        diagnostic("Couldn't load the Lichess event list. Retrying in 60 seconds.")
+                        await asyncio.sleep(60)
+                    else:
+                        args.event = event["id"]
+                        diagnostic(f"Following {event['name']}")
             if args.pgn:
                 pgn = args.pgn.read_text(encoding="utf-8-sig")
                 viewer.set_status("offline", "Local PGN snapshot")
@@ -710,9 +755,9 @@ def main():
 
     parser = argparse.ArgumentParser(description="Follow a chess broadcast or analyse your own moves with Stockfish.",
                                      epilog="Commands: install-engine downloads pinned Stockfish; update upgrades a released binary.")
-    parser.add_argument("--event", default=WORLD_CHAMPIONSHIP, help="Lichess tournament ID (default: 2026 World Championship)")
+    parser.add_argument("--event", help="Lichess tournament ID (default: biggest current or recent event)")
     source = parser.add_mutually_exclusive_group()
-    source.add_argument("--round", help="Lichess round ID or World Championship game number")
+    source.add_argument("--round", help="Lichess round ID, or a game number in --event (default: 2026 World Championship)")
     source.add_argument("--pgn", type=Path, help="analyse game positions from a local PGN")
     source.add_argument("--analysis", action="store_true", help="pair native Stockfish with a private /analysis board")
     parser.add_argument("--once", action="store_true", help="fetch a single PGN snapshot instead of streaming")
@@ -727,9 +772,9 @@ def main():
     parser.add_argument("--no-explorer", action="store_true", help="skip Lichess Masters database lookups")
     parser.add_argument("--syzygy", type=Path, help="optional local Syzygy tablebase directory")
     args = parser.parse_args(arguments)
-    if args.analysis and (not args.publish_url or args.serve or args.once or args.event != WORLD_CHAMPIONSHIP):
+    if args.analysis and (not args.publish_url or args.serve or args.once or args.event):
         parser.error("--analysis requires --publish-url and cannot be combined with --serve, --once, or another event")
-    if not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
+    if args.event and not re.fullmatch(r"[A-Za-z0-9]{8}", args.event):
         parser.error("--event must be an 8-character Lichess ID")
     if args.round and not re.fullmatch(r"[A-Za-z0-9]{8}|[1-9][0-9]{0,2}", args.round):
         parser.error("--round must be an 8-character Lichess ID or a game number")

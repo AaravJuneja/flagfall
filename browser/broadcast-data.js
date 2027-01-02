@@ -112,6 +112,67 @@ export async function directory(page = 1) {
   return lichess.request(`/api/broadcast/top?page=${page}`, { ttl: 60_000 });
 }
 
+const DAY = 86_400_000;
+const RECENT = 14 * DAY;
+const RECHECK = 10 * 60_000;
+const featuredKey = "flagfall.featured";
+// Used until a newer major event appears, or when Lichess can't be reached.
+const DEFAULT_EVENT = { id: "PVuyLaQd", name: "FIDE World Rapid & Blitz Championships 2026 Blitz | Stage 2 | Open", tier: 5, end: 1798641120000 };
+
+// Lichess ranks events by tier. A running event wins within its tier, then a recent world title, then the newest.
+function prominence({ name, tier, end, running }, now) {
+  const recent = running || now - end < RECENT;
+  return [recent, recent ? tier : 0, running, recent && /\bworld\b.*\bchampionship/i.test(name), running ? 0 : end].map(Number);
+}
+
+export function biggestEvent(events, now = Date.now()) {
+  const ranked = events.map((event) => ({ event, rank: prominence(event, now) }));
+  ranked.sort((a, b) => {
+    const index = a.rank.findIndex((value, place) => value !== b.rank[place]);
+    return index === -1 ? 0 : b.rank[index] - a.rank[index];
+  });
+  return ranked[0]?.event;
+}
+
+function eventSummary({ tour, round }, active, now) {
+  const { id, name, tier = 0, dates = [], createdAt = 0 } = tour;
+  const start = dates[0] ?? round?.startsAt ?? createdAt;
+  return { id, name, tier, end: dates.at(-1) ?? start, running: active && Boolean(round?.ongoing || start <= now) };
+}
+
+export function savedFeaturedEvent() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(featuredKey));
+    if (publicId(saved?.id) && saved.name && Number.isFinite(saved.end)) return saved;
+  } catch {}
+  return DEFAULT_EVENT;
+}
+
+// The biggest event running now or finished recently.
+export async function featuredEvent() {
+  const now = Date.now();
+  const saved = savedFeaturedEvent();
+  if (Math.abs(now - saved.checkedAt) < RECHECK) return saved;
+  const events = [];
+  try {
+    for (let page = 1; page <= 4; page++) {
+      const { active = [], past } = await directory(page);
+      if (page === 1) events.push(...active.map((entry) => eventSummary(entry, true, now)));
+      const finished = (past?.currentPageResults ?? []).map((entry) => eventSummary(entry, false, now));
+      events.push(...finished);
+      // Earlier pages only matter until they reach an event that is already known.
+      const best = biggestEvent(events, now);
+      if (best?.running && best.tier >= 5 || !past?.nextPage || finished.some(({ end }) => end <= saved.end)) break;
+    }
+  } catch (error) {
+    if (!events.length) return saved;
+  }
+  const known = events.some(({ id }) => id === saved.id) ? [] : [{ ...saved, running: false }];
+  const event = biggestEvent([...events, ...known], now);
+  try { localStorage.setItem(featuredKey, JSON.stringify({ ...event, checkedAt: now })); } catch {}
+  return event;
+}
+
 export function tvChannels(signal) {
   return lichess.request("/api/tv/channels", { ttl: 60_000, signal });
 }
@@ -623,7 +684,7 @@ export function analysisDelay() {
   return Math.max(0, nextAnalysis - Date.now());
 }
 
-// The championship and other games covered by Sesse use both cloud searches and automatic fallback.
+// The home event and other games covered by Sesse use both cloud searches and automatic fallback.
 export async function evaluate(game, signal, { fallback = false, championship = false, disabled = [], onExact } = {}) {
   const cached = cachedAnalysis(game, disabled);
   if (cached && (!fallback || cached.state !== "cloud_missing")) return cached;

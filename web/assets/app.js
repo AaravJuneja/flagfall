@@ -46,8 +46,8 @@ const cloudViews = new Map();
 const cloudKey = (game) => `${game.id} ${game.fen}`;
 const exactKey = (game, fen = game.fen) => `${game.variant ?? "standard"} ${fen}`;
 let broadcastApi = null;
-// The hosted championship board follows Lichess. The relay supplements its exact position.
-const mirror = { active: false, starting: false, online: false, retained: new Map(), games: new Map() };
+// The hosted home board follows the biggest event on Lichess. The relay supplements its exact position.
+const mirror = { event: null, round: null, active: false, starting: false, online: false, retained: new Map(), games: new Map() };
 const publisherOffline = () => mirror.active || state.status.state === "publisher_offline";
 const browsePublisher = { online: false, games: new Map() };
 
@@ -760,10 +760,16 @@ async function review(ply) {
   announce(entry.label ? `Viewing ${entry.label}.` : "Viewing the starting position.");
 }
 
+function showEventName(name) {
+  if (!name || $("event-name").textContent === name) return;
+  $("event-name").textContent = name;
+  $("event-switch").title = name;
+}
+
 function renderGame(switched = false) {
   const game = state.games.get(state.selectedId) ?? null;
   const view = viewedGame();
-  const round = state.context.round || (game?.round && game.round !== "?" ? `Round ${game.round}` : "");
+  const round = state.context.round || (mirror.games.has(game?.id) && mirror.round) || (game?.round && game.round !== "?" ? `Round ${game.round}` : "");
   $("round-name").textContent = round;
   const title = $("game-title");
   title.hidden = Boolean(game);
@@ -771,6 +777,7 @@ function renderGame(switched = false) {
     ? `${game.white || "White"} v ${game.black || "Black"}`
     : state.context.emptyTitle ?? "Waiting for a game";
   if (title.textContent !== titleText) title.textContent = titleText;
+  if (!browseMode) showEventName(game?.event && game.event !== "?" ? game.event : mirror.event?.name);
   document.title = game ? `Flagfall: ${game.white} v ${game.black}${round ? `, ${round}` : ""}` : "Flagfall";
   boardView.render(view);
   renderPlayers(view);
@@ -863,11 +870,20 @@ function renderLink() {
 
 /* Selection */
 
+const exploring = () => state.pinned || state.ply !== null;
+
 function latestGameId() {
   const games = [...state.games.values()];
   const live = games.filter((game) => game.result === "*");
+  // A live event opens on its top board instead of jumping to whichever moved last.
+  if (mirror.active && live.length > 1) {
+    const started = live.filter((game) => game.moves.length);
+    const rating = ({ ratings }) => (Number(ratings?.white) || 0) + (Number(ratings?.black) || 0);
+    return (started.length ? started : live).sort((a, b) => rating(b) - rating(a) || b._movedAt - a._movedAt)[0].id;
+  }
   const pool = live.length ? live : games;
-  pool.sort((a, b) => b._movedAt - a._movedAt || roundKey(b.round).localeCompare(roundKey(a.round)));
+  pool.sort((a, b) => b._movedAt - a._movedAt || roundKey(b.round).split(".")[0].localeCompare(roundKey(a.round).split(".")[0]) ||
+    roundKey(a.round).localeCompare(roundKey(b.round)));
   return pool[0]?.id ?? null;
 }
 
@@ -899,13 +915,12 @@ function loadBroadcasts() {
     championship: !browseMode,
     disabledSources: () => disabledSources,
     mirrorGames,
+    setHomeEvent,
+    exploring,
     selected: viewedGame,
     setContext(context) {
       Object.assign(state.context, context);
-      if (context.name) {
-        $("event-name").textContent = context.name;
-        $("event-switch").title = context.name;
-      }
+      showEventName(context.name);
       renderGames();
       renderGame();
     },
@@ -1006,8 +1021,10 @@ function onGame(game) {
   if (!previous || previous.result !== game.result) renderGames();
 }
 
-function mirrorGames(games) {
+function mirrorGames(games, round) {
   if (!mirror.active) return null;
+  mirror.games = games;
+  mirror.round = round;
   for (const game of games.values()) {
     const previous = state.games.get(game.id);
     if (previous?._nativeFallback && previous.starting_fen === game.starting_fen &&
@@ -1029,7 +1046,6 @@ function mirrorGames(games) {
     }
     onGame(game);
   }
-  mirror.games = games;
   return state.games.get(state.selectedId) ?? null;
 }
 
@@ -1045,8 +1061,18 @@ function syncMirrorEvals(game) {
   return true;
 }
 
-function championshipFeed(games) {
-  return [...games.values()].every((game) => /^FIDE World Chess Championship 2026$/i.test(game.event ?? "") || mirror.games.has(game.id));
+function homeFeed(games) {
+  return [...games.values()].every((game) => game.event === mirror.event?.name || mirror.games.has(game.id));
+}
+
+function setHomeEvent(event) {
+  mirror.event = event;
+  mirror.games = new Map();
+  for (const [id, game] of state.games) {
+    if (game.event !== event.name && !(exploring() && id === state.selectedId)) state.games.delete(id);
+  }
+  if (!state.games.has(state.selectedId)) select(latestGameId(), { pinned: false });
+  else renderGames();
 }
 
 async function startMirror() {
@@ -1060,7 +1086,8 @@ async function startMirror() {
   } finally {
     mirror.starting = false;
   }
-  if (mirror.active || (state.status.state !== "publisher_offline" && (!hosted || state.status.state === "offline" || !championshipFeed(state.games)))) return;
+  mirror.event ??= api.savedFeaturedEvent();
+  if (mirror.active || (state.status.state !== "publisher_offline" && (!hosted || state.status.state === "offline" || !homeFeed(state.games)))) return;
   mirror.active = true;
   mirror.online = state.status.state === "connected";
   mirror.retained = new Map(state.games);
@@ -1175,13 +1202,13 @@ function connect() {
         const retained = new Map(mirror.retained);
         for (const game of games) retained.set(game.id, game);
         for (const id of retained.keys()) if (!roster.has(id)) retained.delete(id);
-        if (status.state !== "offline" && (status.state === "publisher_offline" || championshipFeed(retained))) {
+        if (status.state !== "offline" && (status.state === "publisher_offline" || homeFeed(retained))) {
           updatePublishedAnalysis(() => {
             mirror.retained = retained;
             mirror.online = status.state !== "publisher_offline";
           });
           showEngineLimits(mirror.online ? engine : null);
-          if (!mirror.games.size && (mirror.online || championshipFeed(retained))) {
+          if (!mirror.games.size && (mirror.online || homeFeed(retained))) {
             const saved = [...retained.values()].sort((a, b) => roundKey(a.round).localeCompare(roundKey(b.round)));
             // An offline snapshot only holds the board until Lichess answers.
             for (const game of mirror.online ? saved : saved.slice(-1)) onGame({ ...game, _nativeFallback: true });
@@ -1204,7 +1231,7 @@ function connect() {
         return;
       }
       for (const game of games) onGame(game);
-      if (hosted && status.state !== "offline" && championshipFeed(state.games)) startMirror();
+      if (hosted && status.state !== "offline" && homeFeed(state.games)) startMirror();
       let changed = false;
       for (const id of state.games.keys()) {
         if (!roster.has(id)) {

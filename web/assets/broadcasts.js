@@ -1,15 +1,14 @@
 import {
-  acceptLiveSesse, analysisDelay, analysisKey, broadcastPlayers, cachedAnalysis, directory, evaluate, followsSesse, getPublicGame,
-  getRoundGames, getRoundInfo, getTour, liveSesse, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame, streamRoundGames, tvChannels,
+  acceptLiveSesse, analysisDelay, analysisKey, broadcastPlayers, cachedAnalysis, directory, evaluate, featuredEvent, followsSesse, getPublicGame,
+  getRoundGames, getRoundInfo, getTour, liveSesse, mayHaveTablebase, parseSource, phaseStarts, publicId, replayGame, savedFeaturedEvent,
+  streamRoundGames, tvChannels,
 } from "./broadcast-data.js";
 import { downloadCalendar } from "./study-transfer.js";
 
-const CHAMPIONSHIP = "qfkdt8mn";
 const REFRESH = 30_000;
 const ROUND_REFRESH = 10_000;
 const METADATA_REFRESH = 60_000;
 const $ = (id) => document.getElementById(id);
-const CHAMPIONSHIP_URL = `https://lichess.org/broadcast/fide-world-chess-championship-2026/${CHAMPIONSHIP}`;
 const watchlistKey = "flagfall.watchlist";
 
 function route({ tour, round, board, game }) {
@@ -29,10 +28,10 @@ function waitText(time) {
   return `Next check at ${new Date(time).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
 }
 
-export function setupBroadcasts({ el, present, mirrorGames, championship, disabledSources, selected, setAnalysis, setContext, setStatus, announce }) {
+export function setupBroadcasts({ el, present, mirrorGames, setHomeEvent, exploring, championship, disabledSources, selected, setAnalysis, setContext, setStatus, announce }) {
   let nextPage = 1;
   let loadingDirectory = false;
-  const seen = new Set([CHAMPIONSHIP]);
+  const seen = new Set();
   const dialog = $("event-dialog");
   const groups = new Map();
   let source;
@@ -50,7 +49,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
 
   function listing() {
     return source?.game ? { href: route({ game: source.game }), name: `Game ${source.game}` } :
-      source?.round ? { href: route({ tour: source.tour ?? CHAMPIONSHIP, round: source.round.id, board: source.board }),
+      source?.round ? { href: route({ tour: source.tour ?? source.event?.id, round: source.round.id, board: source.board }),
         name: [source.tourName, source.round.name].filter(Boolean).join(": ") } : null;
   }
 
@@ -105,7 +104,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   standings.addEventListener("toggle", async () => {
     const results = $("standings-results");
     if (!standings.open || results.getAttribute("aria-busy") === "true") return;
-    const id = source?.tour ?? (source?.mirror ? CHAMPIONSHIP : null);
+    const id = source?.tour ?? source?.event?.id;
     if (!publicId(id)) return;
     results.setAttribute("aria-busy", "true");
     results.textContent = "Loading broadcast standings…";
@@ -164,7 +163,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
       if (!publicId(tour?.id) || seen.has(tour.id) || !tour.name) continue;
       seen.add(tour.id);
       const href = route({ tour: tour.id });
-      const current = tour.id === source?.tour;
+      const current = tour.id === (source?.tour ?? source?.event?.id);
       const detail = status === "Upcoming" && round?.startsAt ? `Starts ${dateTime(round.startsAt)}` : round?.name;
       const link = el("a", { class: "event-row", href, "aria-current": current ? "page" : null, "data-live": String(status === "Live") },
         el("span", {}, tour.name, detail ? el("small", {}, el("br"), detail) : ""),
@@ -317,7 +316,7 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     if (!changed) return;
     current.games = merged;
     const display = new Map([...merged].map(([id, game]) => [id, { ...game }]));
-    const shown = current.mirror ? mirrorGames(display) : present(display, merged.has(current.board) ? current.board : undefined);
+    const shown = current.mirror ? mirrorGames(display, current.round?.name) : present(display, merged.has(current.board) ? current.board : undefined);
     if (shown) {
       if (!current.mirror) current.board ??= shown.id;
       choose(shown);
@@ -382,11 +381,25 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
     return round.finished ? ROUND_REFRESH : METADATA_REFRESH;
   }
 
-  // Follow the current championship round without polling its PGN while the stream is healthy.
+  async function chooseHomeEvent(current) {
+    // Never swap the event under a live round or someone looking through a game.
+    if (current.event && (current.round?.ongoing || exploring())) return;
+    const event = await featuredEvent();
+    if (source !== current || event.id === current.event?.id || (current.event && exploring())) return;
+    stopRoundStream();
+    current.event = event;
+    current.round = null;
+    showSourceLink(`https://lichess.org/broadcast/-/${event.id}`);
+    setHomeEvent(event);
+  }
+
+  // Follow the home event's current round without polling its PGN while the stream is healthy.
   async function refreshMirror(current) {
     let delay = current.round?.ongoing ? ROUND_REFRESH : REFRESH;
     try {
-      const { tour, rounds, defaultRoundId } = await getTour(CHAMPIONSHIP);
+      await chooseHomeEvent(current);
+      if (source !== current) return;
+      const { tour, rounds, defaultRoundId } = await getTour(current.event.id);
       current.tourName = tour?.name;
       // Lichess points a finished event's default back to its first round.
       const round = rounds.find((entry) => entry.ongoing) ??
@@ -424,7 +437,6 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   function startMirror() {
     if (source?.mirror) return;
     source = { mirror: true, round: null };
-    showSourceLink(CHAMPIONSHIP_URL);
     refreshAt = 0;
     refresh();
   }
@@ -684,6 +696,6 @@ export function setupBroadcasts({ el, present, mirrorGames, championship, disabl
   }
 
   return {
-    openDialog, openRoute, choose, startMirror, stopMirror, cancelAnalysis: clearAnalysis, replay: replayGame, phaseStarts,
+    openDialog, openRoute, choose, startMirror, stopMirror, savedFeaturedEvent, cancelAnalysis: clearAnalysis, replay: replayGame, phaseStarts,
   };
 }

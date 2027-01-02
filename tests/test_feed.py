@@ -1,11 +1,12 @@
 import asyncio
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import chess
 
-from chess_live import MastersExplorer, parse_games, pgn_frames, snapshot, watch
+from chess_live import MastersExplorer, biggest_event, parse_games, pgn_frames, snapshot, watch
 from viewer import Viewer
 
 START = '[Event "Test"]\n[White "Gukesh D"]\n[Black "Sindarov, Javokhir"]\n\n'
@@ -36,6 +37,29 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
 
         game, = parse_games(START + "1. e4 e5 2. Nf3 Nc6 *")
         self.assertEqual(snapshot(game)[1]["last_move"], "2...Nc6")
+
+    async def test_biggest_event_prefers_a_recent_world_title_until_an_equal_event_starts(self):
+        day = 86_400_000
+        now = time.time() * 1000
+
+        def entry(name, tier, start, end):
+            return {"tour": {"name": name, "tier": tier, "dates": [now + start * day, now + end * day]}, "round": {}}
+
+        open_event = entry("City Open", 4, -2, 2)
+        finished = [entry("Online Show", 5, -1, -1), entry("World Blitz Championship", 5, -3, -3)]
+        for active, title_age, expected in (
+            ([open_event], -3, "World Blitz Championship"),
+            ([open_event, entry("Elite Masters", 5, -1, 9)], -3, "Elite Masters"),
+            ([open_event, entry("Elite Masters", 5, 1, 9)], -3, "World Blitz Championship"),
+            ([open_event], -20, "City Open"),
+        ):
+            finished[1]["tour"]["dates"] = [now + title_age * day]
+            past = finished if title_age == -3 else finished[1:]
+            client = MagicMock()
+            response = client.get.return_value.__aenter__.return_value
+            response.raise_for_status = MagicMock()
+            response.json = AsyncMock(return_value={"active": active, "past": {"currentPageResults": past, "nextPage": None}})
+            self.assertEqual((await biggest_event(client))["name"], expected)
 
     async def test_masters_castling_matches_stockfish_uci_and_reuses_position(self):
         board = chess.Board("r3k2r/ppp2ppp/2n5/3pp3/3PP3/2N5/PPP2PPP/R3K2R w KQkq - 0 7")
